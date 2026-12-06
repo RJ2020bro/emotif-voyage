@@ -1,0 +1,2485 @@
+// Two scenes on one renderer.
+// Inner world (Live view): an endless open world generated from a WorldSpec (a prompt, through Claude or the
+//   on-device interpreter) in one of four art styles. A glowing explorer drifts across it; the decoded emotion
+//   sets its speed, the light, colour grading, wind, mist and weather. Each second leaves a beacon on its path,
+//   so the journey is a record of the session (time as the fourth dimension).
+// Arm scene (Arm view): the digital twin of the RoArm-M2 on its pedestal, with the paper and pen trail.
+// Every brightness change passes the photosensitive slew limit (safety.ts, WCAG 2.3.1).
+import * as THREE from "three";
+import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
+import { slewToward } from "./safety";
+import { forward, inverse, INIT, L2, T2, type Pose } from "./arm";
+import { CHUNK, REGION, Terrain, buildChunk, type ChunkGeometry, type ChunkMood, type Culture, type Landmark } from "./terrain";
+import { DEFAULT_SPEC, validateSpec, type Weather, type WorldSpec } from "./worldspec";
+
+const PAL = { // [sky top, horizon, ground low, ground high, accent]
+  happy: ["#4c86c9", "#f6d3a1", "#7c9a52", "#c9c27a", "#f2a541"],
+  calm: ["#5d87a8", "#d4e6e1", "#3f7a6c", "#9cc4b2", "#5fc2b0"],
+  stressed: ["#1d1416", "#7d3326", "#3a2422", "#7a4a3c", "#ef5a3c"],
+  sad: ["#1c2430", "#4e5b6b", "#2a323c", "#56606c", "#7f9cc0"],
+} as const;
+const PALC = Object.fromEntries(Object.entries(PAL).map(([k, v]) => [k, v.map(h => new THREE.Color(h))])) as Record<keyof typeof PAL, THREE.Color[]>;
+const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x));
+
+export function paletteAt(v: number, a: number): THREE.Color[] {
+  const u = (clamp(v, -1, 1) + 1) / 2, w = (clamp(a, -1, 1) + 1) / 2;
+  return [0, 1, 2, 3, 4].map(i => PALC.sad[i].clone().lerp(PALC.calm[i], u).lerp(PALC.stressed[i].clone().lerp(PALC.happy[i], u), w));
+}
+export function affectCss(v: number, a: number): string { return "#" + paletteAt(v, a)[4].getHexString(); }
+
+// ---------------------------------------------------------------- shaders
+const GRADE = /* glsl */`
+uniform vec3 uFogColor; uniform float uFogDensity; uniform vec3 uTint; uniform float uSat; uniform float uBright;
+vec3 grade(vec3 c) { float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); return max(mix(vec3(l), c, uSat) * uTint * uBright, 0.0); }
+float fogF(vec3 wp) { float d = length(wp - cameraPosition) * uFogDensity; return clamp(1.0 - exp(-d * d), 0.0, 1.0); }
+uniform float uFar;   // land fades into the haze before the edge of the loaded world, so no chunk edge ever shows
+uniform float uSink;
+float farF(vec3 wp) { return (1.0 - uSink) * smoothstep(uFar * 0.6, uFar, length(wp.xz - cameraPosition.xz)); }
+float h13(vec3 p) { return fract(sin(dot(p, vec3(12.9898, 78.233, 37.719))) * 43758.5453); }
+float h12(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h12(i), h12(i + vec2(1.0, 0.0)), f.x), mix(h12(i + vec2(0.0, 1.0)), h12(i + vec2(1.0, 1.0)), f.x), f.y); }
+float fbm3(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 3; i++) { s += a * vn(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return s / 0.875; }
+float fbm4(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += a * vn(p); p = p * 2.03 + vec2(17.1, 9.2); a *= 0.5; } return s / 0.9375; }
+vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
+uniform float uNatural;
+// natural style: aerial perspective (fog brightens toward the sun) and less fog high up
+vec3 airColor(vec3 wp, vec3 fogCol, vec3 sunDir, vec3 sunCol) {
+  vec3 vd = normalize(wp - cameraPosition);
+  return fogCol + sunCol * 0.35 * pow(max(dot(vd, sunDir), 0.0), 6.0);
+}
+float airF(vec3 wp) { float f = fogF(wp); return f * mix(1.0, exp(-max(wp.y, 0.0) * 0.015), 0.6); }
+`;
+const CHUNK_VS = /* glsl */`
+attribute vec3 aColor; attribute vec2 aExtra; attribute vec2 aUv;
+uniform float uTime, uSway, uFar, uSink, uEmerge;
+varying vec3 vColor; varying vec3 vNormal; varying vec3 vWorld; varying float vKind; varying float vLift; varying vec2 vUv;
+varying float vM1;
+float h12v(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
+float vnv(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(h12v(i), h12v(i + vec2(1.0, 0.0)), f.x), mix(h12v(i + vec2(0.0, 1.0)), h12v(i + vec2(1.0, 1.0)), f.x), f.y); }
+void main() {
+  vec3 p = position;
+  vUv = aUv;
+  vM1 = 0.0;
+  if (aExtra.x < 0.5) {   // ground: the slow (22-unit) patchiness is smooth enough to work out per vertex, not per pixel
+    vec2 q = (modelMatrix * vec4(p, 1.0)).xz * 0.045;
+    vM1 = (vnv(q) * 0.5 + vnv(q * 2.03 + vec2(17.1, 9.2)) * 0.25 + vnv(q * 4.1209 + vec2(51.8, 28.0)) * 0.125) / 0.875;
+  }
+  if (abs(aExtra.x - 1.0) < 0.5 || abs(aExtra.x - 6.0) < 0.5) {
+    float lift = aExtra.y;
+    p.x += sin(uTime * 1.6 + p.x * 0.37 + p.z * 0.29) * uSway * lift * 0.05;
+    p.z += cos(uTime * 1.3 + p.x * 0.23) * uSway * lift * 0.035;
+  }
+  vLift = aExtra.y;
+  if (abs(aExtra.x - 5.0) < 0.5) {          // grass blade: shrinks to nothing far away, bends with the wind
+    float lift = aExtra.y;
+    float fade = 1.0 - smoothstep(38.0, 62.0, length(p.xz - cameraPosition.xz));
+    p.y -= lift * (1.0 - fade);
+    float wv = sin(uTime * 2.1 + p.x * 0.42 + p.z * 0.31) * 0.65 + sin(uTime * 3.3 + p.x * 1.7 - p.z * 0.9) * 0.25;
+    p.x += wv * uSway * lift * lift * 0.32;
+    p.z += wv * uSway * lift * lift * 0.18;
+    vLift = lift * fade;
+  }
+  vec4 w = modelMatrix * vec4(p, 1.0);
+  // at sea, distant islands sink below the horizon (like the curve of the Earth) before the loaded world ends
+  w.y -= uSink * 40.0 * smoothstep(uFar * 0.62, uFar, length(w.xz - cameraPosition.xz));
+  w.y -= (1.0 - uEmerge) * 48.0;   // during the resting baseline the land waits under the sea, then rises
+  vWorld = w.xyz; vNormal = normal; vColor = aColor; vKind = aExtra.x;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const CHUNK_FS = /* glsl */`
+uniform vec3 uSunDir, uSunColor, uAmbSky, uAmbGround, uAccent;
+uniform float uGlow, uBloom, uBlock, uToon, uNeon, uSnow, uWaterY;
+uniform sampler2D tGrass, tGrassN, tRock, tRockN, tDirt, tSand, tBark, tLeaves;
+varying vec3 vColor; varying vec3 vNormal; varying vec3 vWorld; varying float vKind; varying float vLift; varying vec2 vUv;
+varying float vM1;
+${GRADE}
+// photo texture sampled at two scales with a rotated second layer, blended by noise, so tiling doesn't show
+vec3 tex2(sampler2D t, vec2 q, float s) {
+  vec2 a = q * s, b = mat2(0.8, -0.6, 0.6, 0.8) * q * s * 0.37 + 17.3;
+  float m = smoothstep(0.3, 0.7, vn(q * 0.07));
+  return mix(texture2D(t, a).rgb, texture2D(t, b).rgb, 0.35 + 0.3 * m);
+}
+vec3 nrm2(sampler2D t, vec2 q, float s) { return texture2D(t, q * s).rgb * 2.0 - 1.0; }
+float lum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+vec3 naturalShade(vec3 n, float kind, out float alpha) {
+  alpha = 1.0;
+  vec3 base = vColor;
+  vec2 q = vWorld.xz;
+  if (kind == 0.0) {
+    // ground from photographs: grass, dry dirt patches, sand by the water, rock on slopes, snow on peaks;
+    // the theme's palette (vColor) tints the grass so every world keeps its own colours
+    // only the layers that show at this point are sampled (most of the ground is grass alone)
+    float m1 = vM1, m2 = vn(q * 0.6);
+    float slope = 1.0 - n.y;
+    float wr = smoothstep(0.2, 0.36, slope + (m2 - 0.5) * 0.12);
+    float wd = smoothstep(0.58, 0.78, m1 + 0.25 * (m2 - 0.5)) * (1.0 - wr);
+    float ws = (1.0 - smoothstep(uWaterY + 0.4, uWaterY + 1.4, vWorld.y + (m2 - 0.5) * 0.6)) * (1.0 - wr);
+    vec3 grass = tex2(tGrass, q, 0.16);
+    vec3 tint = vColor / max(lum(vColor), 0.02);
+    base = grass * mix(vec3(1.0), clamp(tint * lum(grass) / max(lum(grass), 1e-3), 0.0, 2.0), 0.45);
+    vec3 tn = nrm2(tGrassN, q, 0.16);
+    if (wd > 0.003) base = mix(base, texture2D(tDirt, q * 0.12).rgb, wd);
+    if (ws > 0.003) base = mix(base, texture2D(tSand, q * 0.14).rgb, ws);
+    if (wr > 0.003) {
+      vec2 rq = vec2(q.x + q.y, vWorld.y);
+      base = mix(base, tex2(tRock, rq, 0.11) * vec3(0.95, 0.93, 0.9), wr);
+      tn = mix(tn, nrm2(tRockN, rq, 0.11), wr);
+    }
+    n = normalize(n + vec3(tn.x, 0.0, tn.y) * mix(0.35, 0.8, wr));
+    float snow = smoothstep(uSnow - 1.5, uSnow + 1.5, vWorld.y + (m1 - 0.5) * 4.0) * smoothstep(0.55, 0.25, slope);
+    base = mix(base, vec3(0.82, 0.85, 0.9), snow);
+    base *= 0.85 + 0.3 * m1;
+  } else if (kind == 5.0) {
+    base *= mix(0.35, 1.15, clamp(vLift / 0.9, 0.0, 1.0));
+    n = normalize(mix(vec3(0.0, 1.0, 0.0), n, 0.3));
+  } else if (kind == 6.0) {                    // leaf card: drawn leaves, coloured by the foliage (and its mood)
+    vec4 lf = texture2D(tLeaves, vUv);
+    if (lf.a < 0.12) discard;
+    alpha = smoothstep(0.2, 0.6, lf.a);
+    base = vColor / max(lum(vColor), 0.02) * lum(lf.rgb) * 0.5;
+  } else if (kind == 1.0) {                    // inner crown volume and conifer needles
+    vec3 w = vWorld * 3.3;
+    float leaf = vn(w.xz + w.y * 0.7) * 0.6 + vn(w.zy * 1.9 + 3.1) * 0.4;
+    base *= 0.55 + 0.75 * leaf;
+    n = normalize(n + (vec3(vn(w.xy), vn(w.yz + 1.7), vn(w.zx + 5.3)) - 0.5) * 0.9);
+  } else if (kind == 7.0) {                    // bark: vertical texture around the trunk
+    vec2 uv = vec2((vWorld.x * n.z - vWorld.z * n.x) * 1.4, vWorld.y * 0.45);
+    base = texture2D(tBark, uv).rgb * (vColor / max(lum(vColor), 0.02)) * 0.35;
+  } else if (kind == 8.0) {                    // stones: rock photograph, triplanar
+    vec3 an = abs(n);
+    vec3 r = texture2D(tRock, vWorld.zy * 0.35).rgb * an.x + texture2D(tRock, vWorld.xz * 0.35).rgb * an.y + texture2D(tRock, vWorld.xy * 0.35).rgb * an.z;
+    base = r / (an.x + an.y + an.z) * (vColor / max(lum(vColor), 0.02)) * 1.05;
+  } else {
+    base *= 0.9 + 0.2 * vn(vWorld.xz * 2.7 + vWorld.y * 1.3);
+  }
+  float ndl = dot(n, uSunDir);
+  float diff = kind == 6.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
+  vec3 amb = mix(uAmbGround, uAmbSky, n.y * 0.5 + 0.5);
+  float ao = kind == 0.0 ? 1.0 : mix(0.55, 1.0, clamp(vLift / 3.0, 0.0, 1.0));
+  vec3 col = base * (amb * ao + uSunColor * diff * 1.15);
+  if (kind == 5.0 || kind == 1.0 || kind == 6.0) {   // light through leaves and blades when looking toward the sun
+    vec3 vd = normalize(vWorld - cameraPosition);
+    col += base * uSunColor * 0.6 * pow(max(dot(vd, uSunDir), 0.0), 4.0);
+  }
+  return col;
+}
+void main() {
+  vec3 n = normalize(vNormal);
+  float kind = floor(vKind + 0.5);
+  if (uNatural > 0.5 && kind != 2.0 && kind != 3.0) {
+    float alpha;
+    vec3 c = naturalShade(n, kind, alpha);
+    c = mix(c, airColor(vWorld, uFogColor, uSunDir, uSunColor), max(airF(vWorld), farF(vWorld)));
+    gl_FragColor = vec4(aces(grade(c) * 1.05), alpha);
+    #include <colorspace_fragment>
+    return;
+  }
+  vec3 base = vColor;
+  if (kind == 3.0) { float l = dot(base, vec3(0.2126, 0.7152, 0.0722)); base = max(mix(vec3(l), base, uBloom), 0.0); }
+  float ndl = dot(n, uSunDir);
+  float diff = max(ndl, 0.0);
+  if (uToon > 0.5) { float w = clamp((ndl + 0.35) / 1.35, 0.0, 1.0); diff = mix(w, floor(w * 3.0 + 0.5) / 3.0, 0.5); }
+  vec3 amb = mix(uAmbGround, uAmbSky, n.y * 0.5 + 0.5);
+  vec3 col = base * (amb + uSunColor * diff);
+  if (uBlock > 0.5) {
+    vec3 q = vWorld - n * 0.02;
+    col *= (0.93 + 0.14 * h13(floor(q))) * (0.94 + 0.12 * h13(floor(q * 8.0) + 0.37));
+    if (kind == 0.0) {
+      vec3 d = 0.5 - abs(fract(vWorld) - 0.5) + abs(n);
+      float e = min(min(d.x, d.y), d.z);
+      col *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.02 + fwidth(e) * 1.5, e));
+    }
+  }
+  if (kind == 2.0) col = mix(col, base * 1.4, clamp(0.45 + 0.55 * uGlow, 0.0, 1.0));
+  if (uNeon > 0.5) {
+    vec2 gp = vWorld.xz * 0.25;
+    vec2 g = abs(fract(gp - 0.5) - 0.5) / max(fwidth(gp), vec2(1e-4));
+    float near = 1.0 - smoothstep(30.0, 90.0, length(vWorld - cameraPosition));
+    float line = (1.0 - min(min(g.x, g.y), 1.0)) * (0.35 + 0.65 * near);
+    float cy = vWorld.y * 0.25;
+    float cl = (1.0 - min(abs(fract(cy - 0.5) - 0.5) / max(fwidth(cy), 1e-4), 1.0)) * 0.4 * near;
+    float rim = pow(1.0 - abs(dot(n, normalize(cameraPosition - vWorld))), 3.0);
+    col = col * 0.6 + uAccent * (max(line, cl) * 0.95 + rim * 0.3);
+  }
+  gl_FragColor = vec4(grade(mix(col, uFogColor, max(fogF(vWorld), farF(vWorld)))), 1.0);
+  #include <colorspace_fragment>
+}`;
+const WATER_VS = /* glsl */`
+varying vec3 vWorld;
+void main() { vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
+const WATER_FS = /* glsl */`
+uniform vec3 uWater, uSky, uSunDir, uSunColor, uAccent;
+uniform float uFoam;
+uniform float uWaterTime, uWave, uNeon;
+varying vec3 vWorld;
+${GRADE}
+uniform vec3 uTop, uHorizon;
+void main() {
+  vec2 p = vWorld.xz; float t = uWaterTime;
+  if (uNatural > 0.5) {
+    vec2 d = vec2(0.0);
+    float dist = length(vWorld - cameraPosition);
+    for (int i = 0; i < 4; i++) {               // sum of travelling waves in four directions, longest first
+      float fi = float(i), a = fi * 2.39996 + 0.4, k = 0.18 * pow(1.7, fi), amp = 0.5 / pow(1.9, fi);
+      vec2 dir = vec2(cos(a), sin(a));
+      d += dir * cos(dot(dir, p) * k + t * (1.2 + 0.35 * fi)) * k * amp;
+    }
+    d += (vec2(vn(p * 1.7 + t * 0.6), vn(p * 1.7 - t * 0.5 + 9.0)) - 0.5) * 0.35;
+    d *= 1.0 - 0.85 * smoothstep(40.0, 320.0, dist);   // calm the far sea: small ripples there only shimmer (aliasing)
+    vec3 n = normalize(vec3(-d.x * uWave, 1.0, -d.y * uWave));
+    vec3 v = normalize(cameraPosition - vWorld);
+    vec3 r = reflect(-v, n);
+    vec3 refl = mix(mix(uHorizon, uTop, 0.45), uTop, pow(clamp(r.y, 0.0, 1.0), 0.5));
+    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    float spec = pow(max(dot(r, uSunDir), 0.0), 220.0) * 3.0 + pow(max(dot(r, uSunDir), 0.0), 24.0) * 0.12;
+    vec3 col = mix(uWater * 0.22, refl, fres) + uSunColor * spec;
+    if (uFoam > 0.01) {
+      float crest = smoothstep(0.62, 0.9, vn(p * 0.9 + vec2(t * 0.7, -t * 0.4)) * 0.6 + length(d) * 0.9);
+      col += vec3(0.85) * crest * uFoam * 0.35 * (1.0 - fres);
+    }      // whitecaps: stormy (aroused, unpleasant) seas
+    col = mix(col, airColor(vWorld, uFogColor, uSunDir, uSunColor), airF(vWorld));
+    gl_FragColor = vec4(aces(grade(col) * 1.05), 1.0);
+    #include <colorspace_fragment>
+    return;
+  }
+  vec2 g = vec2(cos(p.x * 0.35 + t * 1.1) * 0.6 + cos((p.x + p.y) * 0.21 - t * 0.8) * 0.4,
+                sin(p.y * 0.31 + t * 0.9) * 0.6 + cos((p.x - p.y) * 0.17 + t * 0.7) * 0.4) * uWave;
+  vec3 n = normalize(vec3(-g.x * 0.12, 1.0, -g.y * 0.12));
+  vec3 v = normalize(cameraPosition - vWorld);
+  float fres = pow(1.0 - max(dot(n, v), 0.0), 3.0);
+  float spec = pow(max(dot(reflect(-v, n), uSunDir), 0.0), 80.0);
+  vec3 col = mix(uWater, uSky, 0.15 + 0.6 * fres) + uSunColor * spec * 0.5;
+  if (uNeon > 0.5) {
+    vec2 gp = p * 0.25;
+    vec2 gg = abs(fract(gp - 0.5) - 0.5) / max(fwidth(gp), vec2(1e-4));
+    col = col * 0.3 + uAccent * (1.0 - min(min(gg.x, gg.y), 1.0)) * 0.8;
+  }
+  gl_FragColor = vec4(grade(mix(col, uFogColor, fogF(vWorld))), 0.86);
+  #include <colorspace_fragment>
+}`;
+const SKY_VS = /* glsl */`
+varying vec3 vDir;
+void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+const SKY_FS = /* glsl */`
+uniform vec3 uTop, uHorizon, uSunDir, uSunColor, uAccent;
+uniform float uNight, uNeon, uCloud, uCloudT, uStorm, uSkyRot, uSkyOn;
+uniform sampler2D tSky;
+varying vec3 vDir;
+${GRADE}
+vec3 naturalSky(vec3 d) {
+  float h = d.y, mu = max(dot(d, uSunDir), 0.0);
+  vec3 col = mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.45));
+  if (uSkyOn > 0.5) {                             // a photographed sky (image library), turned to match the sun
+    float u = fract(atan(d.z, d.x) / 6.2831853 + 0.5 + uSkyRot);
+    float v = clamp(asin(clamp(h, 0.0, 1.0)) / 1.5707963, 0.004, 0.996);
+    // the wrap of u (0 -> 1) would make the GPU pick the smallest mip there and draw a seam line: take the
+    // gradient from a copy of u that is continuous across the wrap
+    vec2 uv = vec2(u, v), uw = vec2(fract(u + 0.5) - 0.5, v);
+    vec2 gx = dFdx(uv), gy = dFdy(uv), gxw = dFdx(uw), gyw = dFdy(uw);
+    if (abs(gxw.x) + abs(gyw.x) < abs(gx.x) + abs(gy.x)) { gx = gxw; gy = gyw; }
+    vec3 photo = textureGrad(tSky, uv, gx, gy).rgb;
+    col = mix(uHorizon, photo, smoothstep(0.015, 0.09, h));
+  } else col += uSunColor * (0.22 * pow(mu, 6.0) + 0.5 * pow(mu, 48.0));
+  col = mix(col, uHorizon * 0.8, smoothstep(0.0, -0.25, h));
+  col += uSunColor * 6.0 * smoothstep(0.9993, 0.9997, mu) * (1.0 - uSkyOn);
+  float extra = uSkyOn > 0.5 ? clamp((uCloud - 0.22) / 0.73, 0.0, 1.0) : uCloud;   // the photo has its own clouds
+  if (h > 0.0 && extra > 0.001) {                 // clouds the brain adds: a layer of noise projected onto the sky
+    vec2 uv = d.xz / (h + 0.18) * 0.55 + vec2(uCloudT, uCloudT * 0.37);
+    float c = fbm4(uv) * 0.85 + vn(uv * 5.4 + 4.2) * 0.15;
+    float cov = clamp(extra, 0.0, 1.0);
+    float m = smoothstep(1.0 - cov - 0.08, 1.0 - cov + 0.32, c) * smoothstep(0.0, 0.18, h);
+    float thick = smoothstep(0.45, 0.95, c);
+    vec3 lit = mix(vec3(1.0), uHorizon, 0.25) * (0.75 + 0.25 * uSunDir.y) + uSunColor * 0.35 * pow(mu, 3.0);
+    vec3 cloud = mix(lit, lit * mix(0.55, 0.28, uStorm), thick);
+    col = mix(col, cloud, m * 0.92);
+  }
+  return col;
+}
+void main() {
+  vec3 d = normalize(vDir);
+  float h = d.y;
+  if (uNatural > 0.5) {
+    vec3 c = naturalSky(d);
+    if (uNight > 0.0) { vec3 cc = floor(d * 220.0); c += vec3(step(0.9975, h13(cc)) * smoothstep(0.0, 0.15, h) * uNight * (1.0 - uCloud)); }
+    gl_FragColor = vec4(aces(grade(c) * 1.05), 1.0);
+    #include <colorspace_fragment>
+    return;
+  }
+  vec3 col = h < 0.0 ? uHorizon : mix(uHorizon, uTop, pow(clamp(h * 1.3 + 0.05, 0.0, 1.0), 0.7));
+  float sd = max(dot(d, uSunDir), 0.0);
+  col += uSunColor * (pow(sd, 600.0) * 2.0 + pow(sd, 12.0) * 0.25);
+  if (uNeon > 0.5 && sd > 0.985 && d.y > uSunDir.y - 0.18) {
+    float k = clamp((d.y - uSunDir.y + 0.18) / 0.36, 0.0, 1.0);
+    float stripe = d.y < uSunDir.y ? step(0.35, fract((uSunDir.y - d.y) * 55.0)) : 1.0;
+    col = mix(col, mix(uAccent, vec3(1.0, 0.85, 0.35), k), stripe);
+  }
+  if (uNight > 0.0) {
+    vec3 c = floor(d * 220.0);
+    float star = step(0.9975, h13(c)) * smoothstep(0.0, 0.15, h);
+    col += vec3(star * uNight * (0.6 + 0.4 * h13(c + 1.7)));
+  }
+  gl_FragColor = vec4(grade(col), 1.0);
+  #include <colorspace_fragment>
+}`;
+
+// ---------------------------------------------------------------- time of day and weather
+type Tod = { sun: THREE.Vector3; sunColor: string; sunI: number; amb: number; sky: [string, number]; hor: [string, number]; night: number; glow: number };
+const TOD: Record<WorldSpec["time"], Tod> = {
+  dawn: { sun: new THREE.Vector3(0.8, 0.18, 0.3), sunColor: "#ffd9b8", sunI: 0.9, amb: 0.5, sky: ["#6f78b8", 0.25], hor: ["#ffc6a8", 0.45], night: 0, glow: 0.4 },
+  day: { sun: new THREE.Vector3(0.4, 0.85, 0.3), sunColor: "#fff4e0", sunI: 1.1, amb: 0.55, sky: ["#000000", 0], hor: ["#000000", 0], night: 0, glow: 0.2 },
+  sunset: { sun: new THREE.Vector3(-0.8, 0.13, 0.35), sunColor: "#ffb27a", sunI: 0.9, amb: 0.45, sky: ["#5b5a9a", 0.3], hor: ["#ff9a5a", 0.55], night: 0, glow: 0.5 },
+  night: { sun: new THREE.Vector3(0.3, 0.6, -0.5), sunColor: "#8ea6d8", sunI: 0.35, amb: 0.3, sky: ["#070b1a", 0.85], hor: ["#1b2340", 0.75], night: 1, glow: 1 },
+};
+Object.values(TOD).forEach(t => t.sun.normalize());
+
+type WType = Exclude<Weather, "mood">;
+const WX: Record<WType, { color: string; size: number; vy: number; drift: number; add: boolean; opacity: number }> = {
+  none: { color: "#ffffff", size: 0.3, vy: 0, drift: 0, add: false, opacity: 0 },
+  stars: { color: "#ffffff", size: 0.3, vy: 0, drift: 0, add: false, opacity: 0 },
+  rain: { color: "#a9c4e0", size: 0.18, vy: -24, drift: 0.1, add: false, opacity: 0.55 },
+  snow: { color: "#ffffff", size: 0.32, vy: -2.4, drift: 0.7, add: false, opacity: 0.9 },
+  fireflies: { color: "#ffe680", size: 0.35, vy: 0, drift: 1, add: true, opacity: 0.95 },
+  petals: { color: "#ffb3cf", size: 0.3, vy: -1.4, drift: 1.4, add: false, opacity: 0.9 },
+  embers: { color: "#ff8a3d", size: 0.26, vy: 2.6, drift: 0.7, add: true, opacity: 0.9 },
+};
+/** Weather for a calibrated personal state (main.ts passes the dominant one). */
+const STATE_WEATHER: Record<string, WType> = { calm: "fireflies", stress: "rain", anxiety: "none", anger: "embers", low_mood: "snow", drowsy: "stars" };
+/** Weather the decoded state asks for, by quadrant of the affect circle. */
+export function moodWeather(v: number, a: number): WType {
+  if (v >= 0.2) return a >= 0.1 ? "petals" : "fireflies";
+  if (v <= -0.2) return a >= 0.1 ? "rain" : "snow";
+  return "none";
+}
+
+const MAP_SPAN = 320;     // world units across the chart
+
+/** The six personal states each turn the voyage into a chapter of its own: a realm with its own sky, sea and weather. */
+export type RealmName = "calm" | "stress" | "anxiety" | "anger" | "low_mood" | "drowsy";
+type Realm = { title: string; line: string; culture: Culture; sky: string; hor: string; tint: [number, number, number]; sat: number; bright: number;
+  fog: number; cloud: number; storm: number; foam: number; water: string; night: number; weather: WType };
+const SAIL_COLOR: Record<RealmName, string> = { calm: "#f3ead6", stress: "#9aa6b0", anxiety: "#c9cdd0", anger: "#a8342a", low_mood: "#8a8580", drowsy: "#4a4f86" };
+const REALM_LABEL: Record<RealmName, string> = { calm: "Calm", stress: "Stress", anxiety: "Anxiety", anger: "Anger", low_mood: "Low mood", drowsy: "Drowsy" };
+type Stage = { realm: RealmName; title: string; culture: Culture; ref: string; start: number; phase: "storm" | "gate";
+  gate: THREE.Group | null; gx: number; gz: number; gateAt: number; breathe: boolean; breathed: boolean };
+export const REALMS: Record<RealmName, Realm> = {
+  calm: { title: "Hawaiki", line: "Calm. Clear water and a steady wind.", culture: "polynesian", sky: "#76b2e6", hor: "#ffe0ad", tint: [1.05, 1, 0.92], sat: 1.12, bright: 1.05, fog: 0.8, cloud: 0.12, storm: 0, foam: 0, water: "#1fb5c0", night: 0, weather: "none" },   // calm is clear air
+  stress: { title: "The Strait of Scylla", line: "Stress. Rough water between the rocks.", culture: "greek", sky: "#3b4552", hor: "#878d93", tint: [0.92, 0.96, 1.05], sat: 0.75, bright: 0.85, fog: 1.6, cloud: 0.92, storm: 0.85, foam: 1, water: "#3e4d57", night: 0, weather: "rain" },
+  anxiety: { title: "The Mists of Avalon", line: "Anxiety. Fog hides the way.", culture: "celtic", sky: "#8d969c", hor: "#c9cdd0", tint: [0.97, 0.98, 1], sat: 0.6, bright: 0.95, fog: 4.5, cloud: 0.6, storm: 0.1, foam: 0.2, water: "#5a6b73", night: 0, weather: "none" },
+  anger: { title: "Muspelheim", line: "Anger. Fire on the water.", culture: "norse", sky: "#5a1d12", hor: "#ff7a3d", tint: [1.15, 0.88, 0.78], sat: 1.15, bright: 0.9, fog: 1.3, cloud: 0.55, storm: 0.4, foam: 0.6, water: "#5a2a22", night: 0, weather: "embers" },
+  low_mood: { title: "The Island of the Ka", line: "Low mood. Grey sky, still water.", culture: "egyptian", sky: "#4a5260", hor: "#8d949c", tint: [0.9, 0.94, 1.04], sat: 0.45, bright: 0.8, fog: 1.8, cloud: 0.75, storm: 0.1, foam: 0.1, water: "#3b4a55", night: 0, weather: "snow" },
+  drowsy: { title: "Ryūgū-jō", line: "Drowsy. Night, and the sea goes quiet.", culture: "japanese", sky: "#0d1430", hor: "#2b3560", tint: [0.85, 0.9, 1.1], sat: 0.8, bright: 0.62, fog: 1.2, cloud: 0.08, storm: 0, foam: 0, water: "#0f2440", night: 1, weather: "stars" },
+};
+/** Each state has several myths to sail into; one is drawn at random every time the state takes hold, so the
+ * same feeling can open a different sea. The state sets the weather and light; the myth sets the islands. */
+/** A sea of one tradition. `ref` names the text or tradition the place comes from (shown when the ship enters it). */
+export type Myth = { title: string; line: string; culture: Culture; ref: string; sky?: string; hor?: string; water?: string };
+export const MYTHS: Record<RealmName, Myth[]> = {
+  calm: [
+    { title: "Hawaiki", line: "Clear water and a steady wind.", culture: "polynesian", ref: "The ancestral homeland in Māori and wider Polynesian oral tradition" },
+    { title: "Penglai", line: "The isle of the immortals rises from still water.", culture: "chinese", hor: "#fbe7c6", ref: "Sima Qian, Shiji: the voyage of Xu Fu to the isles of the immortals" },
+    { title: "Tír na nÓg", line: "The land of youth, green and bright.", culture: "celtic", water: "#2aa7a0", ref: "Laoi Oisín i dTír na nÓg, Fenian Cycle (Mícheál Coimín, c. 1750)" },
+    { title: "Dilmun", line: "The pure land, where no one grows old.", culture: "mesopotamian", hor: "#ffe2b0", water: "#28b0b8", ref: "Enki and Ninhursag, a Sumerian poem of the early 2nd millennium BCE" },
+    { title: "Buyan", line: "The island in the sea, and the white stone.", culture: "slavic", water: "#2e9fa8", ref: "East Slavic charms and tales of the isle of Buyan and the Alatyr stone" },
+  ],
+  stress: [
+    { title: "The Strait of Scylla", line: "Rough water between the rocks.", culture: "greek", ref: "Homer, Odyssey, Book 12" },
+    { title: "Rán's Net", line: "The sea goddess casts her net over the waves.", culture: "norse", ref: "Prose Edda, Skáldskaparmál: Rán catches drowning sailors in her net" },
+    { title: "Susanoo's Storm", line: "The storm god tears at the sky.", culture: "japanese", ref: "Kojiki (712 CE): Susanoo's rampage, before Amaterasu hides in the cave" },
+    { title: "The Clashing Rocks", line: "Two cliffs slam shut on the passage.", culture: "greek", ref: "Apollonius of Rhodes, Argonautica, Book 2: the Symplegades" },
+    { title: "Tiamat's Deep", line: "The salt sea of chaos churns.", culture: "mesopotamian", sky: "#3a4150", water: "#1f3d4a", ref: "Enūma Eliš, the Babylonian creation epic, Tablets I-IV" },
+  ],
+  anxiety: [
+    { title: "The Isle of Avalon", line: "Fog hides the way.", culture: "celtic", ref: "Geoffrey of Monmouth, Vita Merlini (c. 1150): the Isle of Apples" },
+    { title: "The Sea of the Umibōzu", line: "Something vast moves under the fog.", culture: "japanese", water: "#3f5660", ref: "Japanese yōkai lore recorded in the Edo period" },
+    { title: "The Edge of Erebus", line: "Darkness gathers at the world's edge.", culture: "greek", sky: "#6d7880", ref: "Hesiod, Theogony: Erebus and Night born from Chaos" },
+    { title: "The Qalupalik's Shore", line: "Something waits under the ice edge.", culture: "inuit", hor: "#9db3bb", water: "#2e4a52", ref: "Inuit oral tradition: the sea creature that takes children who stray to the floe edge" },
+  ],
+  anger: [
+    { title: "Muspelheim", line: "Fire on the water.", culture: "norse", ref: "Prose Edda, Gylfaginning: the realm of fire in the south" },
+    { title: "Pele's Fire", line: "Lava meets the sea.", culture: "polynesian", hor: "#ff8a3d", ref: "Hawaiian chants of Pele and her sister Hiʻiaka" },
+    { title: "The Burning of Lanka", line: "Hanuman's fire sweeps the city.", culture: "hindu", sky: "#6a2410", ref: "Vālmīki, Rāmāyaṇa, Sundara Kāṇḍa" },
+    { title: "Sedna's Storm", line: "The sea mother is angry and the hunt is gone.", culture: "inuit", sky: "#2a3340", hor: "#7a8fa0", water: "#24414e", ref: "Inuit oral tradition: Sedna is calmed when a shaman combs her hair" },
+  ],
+  low_mood: [
+    { title: "The Island of the Ka", line: "Grey sky, still water.", culture: "egyptian", ref: "The Tale of the Shipwrecked Sailor, Middle Kingdom (Papyrus Hermitage 1115)" },
+    { title: "The Waters of Lethe", line: "The river of forgetting runs grey.", culture: "greek", ref: "Plato, Republic, Book 10: the Myth of Er" },
+    { title: "The Road to Mictlān", line: "The long road through the land of the dead.", culture: "aztec", sky: "#4d4a58", ref: "Florentine Codex, Book 3 (Bernardino de Sahagún, 16th century)" },
+    { title: "Kitezh", line: "Bells ring under the lake.", culture: "slavic", water: "#3b4c52", ref: "The legend of Kitezh and Lake Svetloyar, in the 18th-century Kitezh Chronicle" },
+    { title: "The Descent to Kur", line: "Seven gates, and the light grows thin.", culture: "mesopotamian", sky: "#3a3640", ref: "Inanna's Descent to the Netherworld, a Sumerian poem" },
+  ],
+  drowsy: [
+    { title: "Ryūgū-jō", line: "Night, and the sea goes quiet.", culture: "japanese", ref: "Urashima Tarō, first recorded in the Nihon Shoki (720 CE)" },
+    { title: "The Isle of Hypnos", line: "Poppies by the cave of the god of sleep.", culture: "greek", ref: "Homer, Iliad, Book 14; Hesiod, Theogony" },
+    { title: "The Dream of Huaxu", line: "The Yellow Emperor's dream country.", culture: "chinese", sky: "#141a3a", ref: "Liezi, chapter 2: the Yellow Emperor dreams of Huaxu" },
+    { title: "Utnapishtim's Island", line: "Stay awake seven nights, if you can.", culture: "mesopotamian", sky: "#1a1f3d", ref: "Epic of Gilgamesh, Tablet XI" },
+  ],
+};
+
+/** Without a calibrated personal-state model, the realm comes from the affect map. */
+export function realmFromVA(v: number, a: number): RealmName | null {
+  if (a <= -0.55) return "drowsy";
+  if (v >= 0.15 && a < 0.45) return "calm";
+  if (v <= -0.2) return a >= 0.55 ? "anger" : a >= 0.1 ? "stress" : "low_mood";
+  if (a >= 0.45 && v < 0.15) return "anxiety";
+  return null;
+}
+
+// ---------------------------------------------------------------- image library (app/assets, embedded at build)
+function blankTexture(): THREE.Texture {
+  const t = new THREE.DataTexture(new Uint8Array([200, 200, 200, 255]), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+/** Ship planking, drawn once: 6 planks per world unit with staggered butt joints, caulked seams and grain.
+ * Shape and extrude UVs are in world units, so one repeat is one unit of deck or hull. Null outside a browser. */
+function plankTexture(): THREE.Texture | null {
+  if (typeof document === "undefined") return null;
+  const N = 256, P = 6, c = document.createElement("canvas");
+  c.width = c.height = N;
+  const g = c.getContext("2d");
+  if (!g) return null;
+  let seed = 7;
+  const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+  const ph = N / P;
+  for (let k = 0; k < P; k++) {
+    const y0 = k * ph, tone = 0.86 + 0.22 * rnd();
+    g.fillStyle = `rgb(${Math.round(176 * tone)},${Math.round(132 * tone)},${Math.round(88 * tone)})`;
+    g.fillRect(0, y0, N, ph);
+    for (let q = 0; q < 14; q++) {   // grain: long faint streaks along the plank
+      g.strokeStyle = `rgba(${rnd() < 0.5 ? "70,45,25" : "235,200,150"},${0.05 + 0.07 * rnd()})`;
+      g.lineWidth = 0.6 + rnd();
+      const yy = y0 + 2 + rnd() * (ph - 4);
+      g.beginPath(); g.moveTo(0, yy); g.bezierCurveTo(N * 0.3, yy + (rnd() - 0.5) * 3, N * 0.7, yy + (rnd() - 0.5) * 3, N, yy); g.stroke();
+    }
+    g.fillStyle = "rgba(48,30,18,0.85)";   // caulked seam and a butt joint, staggered plank to plank
+    g.fillRect(0, y0, N, 1.6);
+    const jx = ((k * 0.37 + 0.13) % 1) * N;
+    g.fillRect(jx, y0, 1.6, ph);
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 4;
+  return t;
+}
+/** Weathered sea-rock geometry: a subdivided icosahedron with smooth noise displacement (shared positions move
+ * together, so no cracks), coloured dark and wet with algae below the waterline, lighter and dry above. */
+function rockGeometry(): THREE.BufferGeometry {
+  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const p = geo.attributes.position as THREE.BufferAttribute, col = new Float32Array(p.count * 3);
+  for (let i = 0; i < p.count; i++) {
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const r = 1 + 0.16 * Math.sin(3.1 * x + 1.7 * y) * Math.cos(2.3 * z + 0.4) + 0.08 * Math.sin(7.3 * x - 5.1 * z + 2.1 * y) + 0.05 * Math.cos(11 * y + 3 * x);
+    p.setXYZ(i, x * r, y * r * (y > 0.55 ? 0.9 : 1), z * r);
+    const yy = y * r, n = 0.5 + 0.5 * Math.sin(9 * x + 4 * z + 6 * y);
+    const wet = clamp((0.05 - yy) / 0.5, 0, 1), dry = clamp((yy + 0.1) / 1.0, 0, 1);
+    const base = 0.3 + 0.22 * dry + 0.06 * n;
+    col[i * 3] = base * (1.02 - 0.3 * wet); col[i * 3 + 1] = base * (1.0 - 0.12 * wet); col[i * 3 + 2] = base * (0.95 - 0.25 * wet);
+  }
+  geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  geo.computeVertexNormals();
+  return geo;
+}
+function flatNormal(): THREE.Texture {
+  const t = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1);
+  t.needsUpdate = true;
+  return t;
+}
+type SkyInfo = { tex: THREE.Texture; horizon: THREE.Color; top: THREE.Color; sunU: number; sunV: number };
+/** Sky photographs by time of day; a session picks one of the candidates from its seed. */
+export const SKIES: Record<WorldSpec["time"], string[]> = {
+  day: ["sky_day", "sky_clouds"], dawn: ["sky_dawn"], sunset: ["sky_dawn"], night: ["sky_night"],
+};
+const assets = (): Record<string, string> => ((globalThis as { __EMOTIF_ASSETS?: Record<string, string> }).__EMOTIF_ASSETS ?? {});
+
+const S = 0.06;           // world units per millimetre for the arm twin
+const PEDESTAL = 6;       // pedestal height (world units)
+const SHOULDER_MM = 126;  // base plate to shoulder joint (firmware ARM_L1_LENGTH_MM)
+const RADIUS = 3;         // chunks loaded around the explorer in each direction (2 on slow GPUs)
+const NEAR = 1;           // chunks within this ring get full detail (grass, fine crowns); the rest lod 1
+const MAX_JOBS = 4;       // chunk jobs in flight to the worker
+const NP = 1600, BOX_W = 70, BOX_H = 34;
+const NB = 14;            // seabirds (most when the decoded state is pleasant)
+const DISCOVER_R = 40;    // how close the explorer comes to a landmark to discover it
+const MAST = 3.6;         // ship: water line to the lantern at the masthead
+
+/** A landmark found on this voyage (the logbook). */
+export type Discovery = { name: string; kind: Landmark["kind"]; x: number; z: number; t: number; v: number; a: number };
+
+export class World {
+  ok = false;
+  renderer!: THREE.WebGLRenderer;
+  cur = { v: 0, a: 0 };
+  target = { v: 0, a: 0 };
+  armPose: Pose = { ...INIT };
+  armTarget: Pose | null = null;
+  reducedMotion = false;
+  autoRotate = true;            // camera swings behind the explorer when nobody is dragging it
+  explore = true;               // explorer moves on its own
+  paused = false;               // set while an opaque overlay covers the canvas
+  private mode: "world" | "arm" = "world";
+  private radius = RADIUS;
+  private host: HTMLElement | null = null;
+  private ro: ResizeObserver | null = null;
+  private last = 0;
+  private lastRender = 0;
+  private time = 0;
+  private waterTime = 0;
+  // adaptive resolution: keep ~30+ fps on weak GPUs by lowering the render scale
+  private maxPR = 1;
+  private pr = 1;
+  private frameEma = 1 / 60;
+  private slowFor = 0;
+  private fastFor = 0;
+  private dummy = new THREE.Object3D();
+
+  // inner world
+  private scene = new THREE.Scene();
+  private camera = new THREE.PerspectiveCamera(60, 1, 0.3, 900);
+  private controls!: OrbitControls;
+  private specV: WorldSpec = validateSpec(DEFAULT_SPEC);
+  private terrain = new Terrain(this.specV);
+  private chunks = new Map<string, { mesh: THREE.Mesh; features: number; lod: number }>();
+  // chunk building runs in a Web Worker when one can be started (chunkworker.ts); otherwise on this thread
+  private worker: Worker | null = null;
+  private gen = 0;                                    // world generation: replies for an older world are dropped
+  private pending = new Map<string, number>();        // chunk key -> lod requested from the worker
+  private U = {
+    uTime: { value: 0 }, uSway: { value: 0.5 }, uWaterTime: { value: 0 }, uWave: { value: 0.6 },
+    uSunDir: { value: new THREE.Vector3(0.4, 0.85, 0.3).normalize() }, uSunColor: { value: new THREE.Color() },
+    uAmbSky: { value: new THREE.Color() }, uAmbGround: { value: new THREE.Color() }, uAccent: { value: new THREE.Color() },
+    uFogColor: { value: new THREE.Color() }, uFogDensity: { value: 0.02 }, uTint: { value: new THREE.Vector3(1, 1, 1) },
+    uSat: { value: 1 }, uBright: { value: 1 }, uGlow: { value: 0.3 }, uBloom: { value: 1 },
+    uBlock: { value: 1 }, uToon: { value: 0 }, uNeon: { value: 0 },
+    uWater: { value: new THREE.Color() }, uSky: { value: new THREE.Color() },
+    uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uNight: { value: 0 },
+    uNatural: { value: 1 }, uSnow: { value: 1e4 }, uCloud: { value: 0.3 }, uCloudT: { value: 0 }, uStorm: { value: 0 },
+    uSkyRot: { value: 0 }, uSkyOn: { value: 0 }, uWaterY: { value: 0 }, uFoam: { value: 0 }, uFar: { value: 60 }, uSink: { value: 0 }, uEmerge: { value: 1 },
+    tGrass: { value: blankTexture() }, tGrassN: { value: flatNormal() }, tRock: { value: blankTexture() }, tRockN: { value: flatNormal() },
+    tDirt: { value: blankTexture() }, tSand: { value: blankTexture() }, tBark: { value: blankTexture() }, tLeaves: { value: blankTexture() },
+    tSky: { value: blankTexture() },
+  };
+  private brainState: string | null = null;            // dominant personal state (states.ts), if any
+  private skies = new Map<string, SkyInfo>();
+  private skyInfo: SkyInfo | null = null;
+  libraryLoaded = 0;
+  private chunkMood = new Map<string, ChunkMood>();   // state when each chunk was first generated: the world remembers
+  private cloudT = 0;
+  private chunkMat!: THREE.ShaderMaterial;
+  private water!: THREE.Mesh;
+  private sky!: THREE.Mesh;
+  private orb!: THREE.Mesh;
+  private halo!: THREE.Sprite;
+  // brain-controlled objects (interact.ts): crystals near the path that focus lifts and relaxing sets down
+  private dotTex!: THREE.Texture;
+  private carried: Landmark | null = null;
+  private aim: Landmark | null = null;
+  private ring!: THREE.Mesh;
+  private lit = new Set<string>();
+  private beacons2 = new Map<string, THREE.Sprite>();
+  private spark!: THREE.Sprite;
+  private realmName: RealmName | null = null;
+  private realmPending: RealmName | null = null;
+  private realmPendingFor = 0;
+  private realmW = 0;
+  private chapters: { realm: RealmName; title: string; t: number }[] = [];
+  onChapter: ((realm: RealmName, title: string, line: string) => void) | null = null;
+  private mapCanvas: HTMLCanvasElement | null = null;
+  private mapLand: HTMLCanvasElement | null = null;
+  private mapCx = 1e9;
+  private mapCz = 1e9;
+  private mapTick = 0;
+  private camFloor = 0;
+  private mapJob: { cx: number; cz: number; row: number; img: ImageData } | null = null;
+  private control: { command: "idle" | "focus" | "relax"; level: number } = { command: "idle", level: 0 };
+  interactive = true;
+  onInteract: ((type: "dodge" | "hit" | "calm" | "lift" | "place" | "helm" | "sail" | "stage" | "cleared", info: { x: number; z: number; t: number; placed: number }) => void) | null = null;
+  get placedCount(): number { return this.lit.size; }
+  get carrying(): boolean { return !!this.carried; }
+  get aiming(): boolean { return !!this.hazardNow; }   // rocks ahead: focus to steer clear
+  // voyage: in sea worlds the explorer is a spirit ship whose lantern is the glowing orb; it sails to landmarks
+  private ship!: THREE.Group;
+  private planks: THREE.Texture | null = null;
+  private sail!: THREE.Mesh;
+  private shipParts: Record<string, THREE.Object3D> = {};
+  private sailBands!: THREE.Group;
+  private hullMat!: THREE.MeshLambertMaterial;
+  private reef = 1;
+  private shipMode = false;
+  private hemi!: THREE.HemisphereLight;
+  private sunLight!: THREE.DirectionalLight;
+  private birds!: THREE.InstancedMesh;
+  private found = new Map<string, Discovery>();
+  private log: Discovery[] = [];
+  private goal: Landmark | null = null;
+  private goalSince = 0;
+  private skip = new Set<string>();
+  private labels = new Map<string, THREE.Sprite>();
+  private toast: HTMLDivElement | null = null;
+  private toastTimer = 0;
+  private stuck = 0;
+  onDiscover: ((d: Discovery, total: number) => void) | null = null;
+  /** Landmarks discovered in this world, in order. */
+  get discoveries(): Discovery[] { return this.log.slice(); }
+  /** The landmark the explorer is heading for, if any. */
+  get goalName(): string | null { return this.goal?.name ?? null; }
+  get sailing(): boolean { return this.shipMode; }
+  /** Name of the landmark whose beacon is in reach (or whose flame the lantern carries). */
+  get targetName(): string | null { return (this.carried ?? this.aim)?.name ?? null; }
+  private beacons!: THREE.InstancedMesh;
+  private beaconCount = 0;
+  private readonly beaconMax = 1800;
+  private points!: THREE.Points;
+  private pMat!: THREE.PointsMaterial;
+  private pVel = new Float32Array(NP);
+  private wType: WType = "none";
+  private wOpacity = 0;
+  private wPending: WType = "none";
+  private wPendingFor = 0;
+  private pos = new THREE.Vector3();
+  private heading = 0;
+  private keys = new Set<string>();
+  private lastInteract = -1e9;
+  private tmpC = new THREE.Color();
+
+  // arm scene
+  private armScene = new THREE.Scene();
+  private armCamera = new THREE.PerspectiveCamera(50, 1, 0.5, 600);
+  private armControls!: OrbitControls;
+  private arm = new THREE.Group();
+  private parts: Record<string, THREE.Object3D> = {};
+  private paper!: THREE.Mesh;
+  private trailLine!: THREE.Line;
+  private trailGeom = new THREE.BufferGeometry();
+  private targetMarker!: THREE.Mesh;
+  private pen!: THREE.Mesh;
+  private penLenMm = 66;
+  private moodDisc!: THREE.Mesh;
+
+  init(): boolean {
+    try {
+      this.renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 1.5, powerPreference: "high-performance" });
+    } catch {
+      return false;
+    }
+    // with multisampling (4 samples a pixel) native resolution is already smooth; supersampling on top of it cost
+    // ~1.6x the pixels for little gain. Without multisampling (high-DPI screens) allow a little more.
+    this.maxPR = this.renderer.getContext().getContextAttributes()?.antialias ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+    this.pr = Math.min(this.maxPR, 1);         // start modest; adapt() raises it when frames are fast
+    this.renderer.setPixelRatio(this.pr);
+    this.startWorker();
+    const el = this.renderer.domElement;
+    el.className = "world-canvas";
+    el.tabIndex = 0;
+    el.setAttribute("role", "img");
+    el.setAttribute("aria-label", "3-D view. In the inner world, arrow keys or W A S D steer the explorer while this view has focus.");
+    el.addEventListener("keydown", e => this.onKey(e, true));
+    el.addEventListener("keyup", e => this.onKey(e, false));
+    el.addEventListener("blur", () => this.keys.clear());
+
+    this.controls = new OrbitControls(this.camera, el);
+    this.controls.enableDamping = true;
+    this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = 90;
+    this.controls.maxPolarAngle = Math.PI * 0.48;
+    this.controls.enablePan = false;
+    this.controls.addEventListener("start", () => { this.lastInteract = this.time; });
+    // deck view: drag (mouse, pen or touch) to look around from the bow
+    let drag: { x: number; y: number; id: number } | null = null;
+    el.addEventListener("pointerdown", e => { if (this.deckView) { drag = { x: e.clientX, y: e.clientY, id: e.pointerId }; el.setPointerCapture(e.pointerId); } });
+    el.addEventListener("pointermove", e => {
+      if (!drag || e.pointerId !== drag.id || !this.deckView) return;
+      const k = 2.4 / Math.max(300, el.clientHeight);   // a full-height drag turns the head ~140 degrees
+      this.lookYaw += (e.clientX - drag.x) * k; this.lookPitch = clamp(this.lookPitch + (e.clientY - drag.y) * k, -1.2, 1.1);
+      drag.x = e.clientX; drag.y = e.clientY;
+      this.lastInteract = this.time;
+    });
+    const end = (e: PointerEvent) => { if (drag && e.pointerId === drag.id) drag = null; };
+    el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    this.buildInnerWorld();
+
+    this.armControls = new OrbitControls(this.armCamera, el);
+    this.armControls.enableDamping = true;
+    this.armControls.dampingFactor = 0.08;
+    this.armControls.minDistance = 12;
+    this.armControls.maxDistance = 160;
+    this.armControls.maxPolarAngle = Math.PI * 0.49;
+    this.armControls.enabled = false;
+    this.buildArmScene();
+
+    this.setSpec(this.specV);
+    // VR: the camera rides a rig; on a headset the rig stands you on the deck and your head moves the view
+    this.renderer.xr.enabled = true;
+    this.scene.add(this.rig);
+    this.rig.add(this.camera);
+    this.ok = true;
+    this.last = performance.now();
+    this.renderer.setAnimationLoop(t => this.frame(t));
+    return true;
+  }
+
+  // ---------------------------------------------------------------- deck view: first person, 360 degrees, on the ship
+  /** "chase" follows the ship from behind and above; "deck" stands you at the bow (the VR rig, on a screen) and you
+   * look around by dragging. Only a sea world has a deck to stand on. */
+  viewMode: "chase" | "deck" = "chase";
+  private lookYaw = 0;
+  private lookPitch = -0.16;   // a little down, so the bow is in view
+  private get deckView(): boolean { return this.viewMode === "deck" && this.mode === "world" && this.shipMode && !this.inVR; }
+  setViewMode(m: "chase" | "deck") {
+    if (m === this.viewMode) return;
+    this.viewMode = m;
+    this.lookYaw = 0; this.lookPitch = -0.16;
+    if (m === "chase") {
+      this.rig.position.set(0, 0, 0); this.rig.rotation.set(0, 0, 0); this.rig.updateMatrixWorld();
+      this.camera.rotation.set(0, 0, 0);
+      this.camera.position.set(this.pos.x - Math.cos(this.heading) * 30, this.pos.y + 12, this.pos.z - Math.sin(this.heading) * 30);
+      this.camera.fov = 60;
+    } else this.camera.fov = 72;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = this.mode === "world" && m === "chase";
+  }
+
+  // ---------------------------------------------------------------- VR (WebXR: Meta Quest browser and other headsets)
+  private rig = new THREE.Group();
+  private vrHud: { mesh: THREE.Mesh; ctx: CanvasRenderingContext2D; tex: THREE.CanvasTexture; t: number; text: string } | null = null;
+  private vrSession: XRSession | null = null;
+  /** Whether a headset is showing the world now. */
+  get inVR(): boolean { return !!this.renderer?.xr?.isPresenting; }
+  /** Whether this browser offers immersive VR (a headset browser, or a desktop with a headset attached). */
+  static async vrSupported(): Promise<boolean> {
+    try { return !!(navigator as Navigator & { xr?: XRSystem }).xr && await (navigator as Navigator & { xr: XRSystem }).xr.isSessionSupported("immersive-vr"); }
+    catch { return false; }
+  }
+  /** Enter VR on the ship's deck. Returns an error message, or null. */
+  async enterVR(): Promise<string | null> {
+    const xr = (navigator as Navigator & { xr?: XRSystem }).xr;
+    if (!this.ok || !xr) return "This browser has no WebXR. Open the app in the Meta Quest browser.";
+    if (this.vrSession) { await this.vrSession.end(); return null; }
+    try {
+      const session = await xr.requestSession("immersive-vr", { optionalFeatures: ["local-floor"] });
+      this.vrSession = session;
+      session.addEventListener("end", () => this.exitedVR());
+      this.renderer.xr.setReferenceSpaceType("local-floor");
+      await this.renderer.xr.setSession(session);
+      this.controls.enabled = false;
+      if (!this.vrHud) this.buildVrHud();
+      this.vrHud!.mesh.visible = true;
+      return null;
+    } catch (e) {
+      this.vrSession = null;
+      return `Couldn't start VR: ${(e as Error).message}`;
+    }
+  }
+  private exitedVR() {
+    this.vrSession = null;
+    this.rig.position.set(0, 0, 0); this.rig.rotation.set(0, 0, 0); this.rig.updateMatrixWorld();
+    this.camera.quaternion.identity(); this.camera.scale.set(1, 1, 1);
+    this.camera.position.set(this.pos.x - Math.cos(this.heading) * 30, this.pos.y + 12, this.pos.z - Math.sin(this.heading) * 30);
+    this.controls.enabled = this.mode === "world";
+    if (this.vrHud) this.vrHud.mesh.visible = false;
+    this.resize();
+  }
+  /** A small dashboard on the deck, a metre ahead and below eye level: stage, calm meter and what a command does. */
+  private buildVrHud() {
+    const c = document.createElement("canvas");
+    c.width = 1024; c.height = 256;
+    const ctx = c.getContext("2d")!;
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1.0, 0.25), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, fog: false }));
+    mesh.position.set(0, 1.0, -1.1);
+    mesh.rotation.x = -0.45;
+    mesh.renderOrder = 10;
+    this.rig.add(mesh);
+    this.vrHud = { mesh, ctx, tex, t: 0, text: "" };
+  }
+  private updateVrHud(dt: number) {
+    const H = this.vrHud;
+    if (!H) return;
+    H.t -= dt;
+    if (H.t > 0) return;
+    H.t = 0.25;
+    const S = this.stageInfo, lan = this.lantern, helm = this.helm;
+    const title = S ? S.title : this.realm.title;
+    const hint = this.aiming ? "Rocks ahead · focus to steer clear" : S?.phase === "gate" ? "The way is open"
+      : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave") : lan?.step === "kindle" ? "Focus to light the lantern"
+      : lan?.step === "send" ? "Relax to send the flame" : helm ? `Helm: ${helm === "ahead" ? "full sail" : helm} · focus to take it` : "";
+    const key = `${title}|${hint}|${S ? Math.round(S.progress * 50) : -1}`;
+    if (key === H.text) return;
+    H.text = key;
+    const g = H.ctx, W = 1024;
+    g.clearRect(0, 0, W, 256);
+    g.fillStyle = "rgba(10,13,18,0.72)";
+    g.beginPath(); g.roundRect(8, 8, W - 16, 240, 36); g.fill();
+    g.fillStyle = "#ffd58a"; g.font = "600 54px Georgia, serif"; g.textBaseline = "top";
+    g.fillText(title, 44, 34, W - 88);
+    g.fillStyle = "#eef2f5"; g.font = "500 40px system-ui, sans-serif";
+    g.fillText(hint, 44, 112, W - 88);
+    if (S) {
+      g.fillStyle = "rgba(255,255,255,0.18)"; g.fillRect(44, 190, W - 88, 22);
+      g.fillStyle = "#8fd0c8"; g.fillRect(44, 190, (W - 88) * S.progress, 22);
+    }
+    H.tex.needsUpdate = true;
+  }
+  /** Stand the rig on the foredeck just ahead of the sail, facing forward: the bow and both rails sit in the lower
+   * field of view and the sail fills the view behind. The ship carries you; your head looks around. */
+  private placeRig() {
+    const h = this.heading, back = 1.2;   // ship-local x: the sail at 0.45, the mast at 0.3, the stem at 3.4
+    this.rig.position.set(this.pos.x + Math.cos(h) * back, this.terrain.waterY + 0.3 + (this.ship.position.y - this.terrain.waterY) * 0.3, this.pos.z + Math.sin(h) * back);
+    this.rig.rotation.set(0, -h - Math.PI / 2, 0);   // the rig's forward (-z) along the ship's heading
+    this.rig.updateMatrixWorld();
+  }
+
+  // ---------------------------------------------------------------- inner world
+  /** Load the image library: ground photographs (repeating), leaves, bark, and the sky photographs (analysed for
+   * their horizon and zenith colours and where the sun is). Missing images leave neutral placeholders. */
+  private loadLibrary() {
+    const A = assets(), U = this.U as unknown as Record<string, { value: THREE.Texture }>;
+    const loader = new THREE.TextureLoader();
+    const aniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
+    const tex: [string, string, boolean][] = [["tGrass", "grass", true], ["tGrassN", "grass_n", false], ["tRock", "rock", true], ["tRockN", "rock_n", false],
+      ["tDirt", "dirt", true], ["tSand", "sand", true], ["tBark", "bark", true], ["tLeaves", "leaves", true]];
+    for (const [u, name, color] of tex) {
+      if (!A[name]) continue;
+      loader.load(A[name], t => {
+        t.wrapS = t.wrapT = THREE.RepeatWrapping;
+        t.colorSpace = color ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+        t.anisotropy = aniso;
+        t.needsUpdate = true;
+        U[u].value = t;
+        this.libraryLoaded++;
+      });
+    }
+    for (const name of new Set(Object.values(SKIES).flat())) {
+      if (!A[name]) continue;
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement("canvas");
+        c.width = 256; c.height = 64;
+        const g = c.getContext("2d", { willReadFrequently: true });
+        if (!g) return;
+        g.drawImage(img, 0, 0, 256, 64);
+        const d = g.getImageData(0, 0, 256, 64).data;
+        const avg = (y0: number, y1: number) => {
+          let r = 0, gg = 0, b = 0, n = 0;
+          for (let y = y0; y < y1; y++) for (let x = 0; x < 256; x++) { const i = (y * 256 + x) * 4; r += d[i]; gg += d[i + 1]; b += d[i + 2]; n++; }
+          return new THREE.Color().setRGB(r / n / 255, gg / n / 255, b / n / 255, THREE.SRGBColorSpace);
+        };
+        let best = -1, bu = 0.5, bv = 0.3;
+        for (let y = 0; y < 60; y++) for (let x = 0; x < 256; x++) {
+          const i = (y * 256 + x) * 4, l = d[i] + d[i + 1] + d[i + 2];
+          if (l > best) { best = l; bu = (x + 0.5) / 256; bv = 1 - (y + 0.5) / 64; }
+        }
+        const t = new THREE.Texture(img);
+        t.colorSpace = THREE.SRGBColorSpace;
+        t.wrapS = THREE.RepeatWrapping;
+        t.needsUpdate = true;
+        this.skies.set(name, { tex: t, horizon: avg(52, 62), top: avg(0, 20), sunU: bu, sunV: bv });
+        this.applySky();
+      };
+      img.src = A[name];
+    }
+  }
+
+  /** The sky photograph for this world: one of the candidates for its time of day, chosen by its seed. */
+  private applySky() {
+    const list = SKIES[this.specV.time], name = list[this.specV.seed % list.length];
+    const sky = this.specV.style === "natural" ? this.skies.get(name) : undefined;
+    this.skyInfo = sky ?? null;
+    this.U.uSkyOn.value = sky ? 1 : 0;
+    if (sky) this.U.tSky.value = sky.tex;
+  }
+
+  private buildInnerWorld() {
+    const U = this.U;
+    this.loadLibrary();
+    this.chunkMat = new THREE.ShaderMaterial({
+      uniforms: U, vertexShader: CHUNK_VS, fragmentShader: CHUNK_FS, side: THREE.DoubleSide,
+      alphaToCoverage: true,          // soft leaf edges with the renderer's multisampling (alpha is 1 everywhere else)
+    });
+    this.sky = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), new THREE.ShaderMaterial({
+      uniforms: U, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false,
+    }));
+    this.sky.frustumCulled = false;
+    this.sky.renderOrder = -1;
+    this.scene.add(this.sky);
+    const span = 1800;   // reaches the horizon (camera far plane 900), so the sea never shows an edge
+    const wg = new THREE.PlaneGeometry(span, span);
+    wg.rotateX(-Math.PI / 2);
+    this.water = new THREE.Mesh(wg, new THREE.ShaderMaterial({
+      uniforms: U, vertexShader: WATER_VS, fragmentShader: WATER_FS, transparent: true,
+    }));
+    this.water.frustumCulled = false;
+    this.scene.add(this.water);
+
+    const dot = document.createElement("canvas");
+    dot.width = dot.height = 64;
+    const dg = dot.getContext("2d")!;
+    const grad = dg.createRadialGradient(32, 32, 0, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,255,255,1)"); grad.addColorStop(0.35, "rgba(255,255,255,0.5)"); grad.addColorStop(1, "rgba(255,255,255,0)");
+    dg.fillStyle = grad; dg.fillRect(0, 0, 64, 64);
+    const dotTex = new THREE.CanvasTexture(dot);
+    this.dotTex = dotTex;
+
+    // explorer: a soft light with a halo
+    this.orb = new THREE.Mesh(new THREE.SphereGeometry(0.7, 24, 16), new THREE.MeshBasicMaterial({ color: 0xffffff }));
+    this.halo = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex, transparent: true, opacity: 0.55, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.halo.scale.set(5, 5, 1);
+    this.orb.add(this.halo);
+    this.scene.add(this.orb);
+    this.buildShip();
+    this.buildSeaLife();
+    this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
+    this.sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
+    this.scene.add(this.hemi, this.sunLight, this.sunLight.target);
+    const wing = new THREE.BufferGeometry();
+    wing.setAttribute("position", new THREE.BufferAttribute(new Float32Array([0.3, 0, 0, -0.35, 0, 0, -0.1, 0.05, 1.25]), 3));
+    this.birds = new THREE.InstancedMesh(wing, new THREE.MeshBasicMaterial({ color: 0x56616b, side: THREE.DoubleSide }), NB * 2);
+    this.birds.frustumCulled = false;
+    this.birds.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.birds.count = 0;
+    this.scene.add(this.birds);
+    this.ring = new THREE.Mesh(new THREE.TorusGeometry(1.6, 0.07, 8, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7, depthWrite: false }));
+    this.ring.visible = false;
+    this.spark = new THREE.Sprite(new THREE.SpriteMaterial({ map: dotTex, color: new THREE.Color("#ffc46b"), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    this.spark.scale.set(4, 4, 1);
+    this.spark.visible = false;
+    this.scene.add(this.spark);
+    this.scene.add(this.ring);
+
+    // beacons: one per second of session, left along the explorer's path
+    // the wake: small floating lights on the water, additive so they glow against the sea and fade into the fog
+    this.beacons = new THREE.InstancedMesh(new THREE.SphereGeometry(0.32, 12, 6),
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }), this.beaconMax);
+    this.beacons.count = 0;
+    this.beacons.frustumCulled = false;
+    this.beacons.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.beacons);
+
+    // weather
+    const pg = new THREE.BufferGeometry(), pp = new Float32Array(NP * 3);
+    for (let i = 0; i < NP; i++) {
+      pp[i * 3] = (Math.random() - 0.5) * BOX_W; pp[i * 3 + 1] = (Math.random() - 0.5) * BOX_H; pp[i * 3 + 2] = (Math.random() - 0.5) * BOX_W;
+      this.pVel[i] = 0.7 + 0.6 * Math.random();
+    }
+    pg.setAttribute("position", new THREE.BufferAttribute(pp, 3));
+    this.pMat = new THREE.PointsMaterial({ size: 0.3, map: dotTex, transparent: true, opacity: 0, depthWrite: false });
+    this.points = new THREE.Points(pg, this.pMat);
+    this.points.frustumCulled = false;
+    this.scene.add(this.points);
+    this.scene.fog = new THREE.FogExp2(0xffffff, 0.02);
+  }
+
+  // ---------------------------------------------------------------- sea life: each realm has its own creatures
+  private life: Record<string, THREE.Group> = {};
+  private lifeW: Record<string, number> = {};
+  private lanterns: THREE.Mesh[] = [];
+  private dolphins: THREE.Group[] = [];
+
+  /** Dolphins (calm), a sea serpent (stress), the Umibōzu's vast shape in the fog (anxiety), a ferryman's boat
+   * (low mood) and floating lanterns (drowsy). Low-poly, lit like the ship, faded in with the realm. */
+  private buildSeaLife() {
+    const std = (c: number, e = 0) => new THREE.MeshLambertMaterial({ color: c, emissive: e, transparent: true });
+    // dolphins
+    const dg = new THREE.Group();
+    const body = new THREE.SphereGeometry(1, 14, 10); body.scale(1.7, 0.42, 0.42);
+    const fin = new THREE.ConeGeometry(0.22, 0.7, 4); fin.translate(0, 0.55, 0); fin.rotateZ(-0.35);
+    const tail = new THREE.ConeGeometry(0.5, 0.25, 4); tail.rotateZ(Math.PI / 2); tail.scale(1, 1, 2.2); tail.translate(-1.75, 0, 0);
+    for (let i = 0; i < 3; i++) {
+      const d = new THREE.Group(), m = std(0x5d7486);
+      d.add(new THREE.Mesh(body, m), new THREE.Mesh(fin, m), new THREE.Mesh(tail, m));
+      d.scale.setScalar(1.5);
+      dg.add(d); this.dolphins.push(d);
+    }
+    // sea serpent: humps of a coil breaking the surface
+    const sg = new THREE.Group(), sm = std(0x2f4a3c);
+    for (let i = 0; i < 5; i++) {
+      const hump = new THREE.Mesh(new THREE.TorusGeometry(2.6 - i * 0.25, 0.75 - i * 0.08, 10, 24, Math.PI), sm);
+      hump.position.set(-i * 5.2, 0, Math.sin(i) * 1.5);
+      sg.add(hump);
+    }
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.9, 3.2, 8), sm);
+    head.rotation.z = -Math.PI / 2.6; head.position.set(3.4, 2.4, 0);
+    sg.add(head);
+    sg.scale.setScalar(1.8);
+    // Umibōzu: a vast dark shoulder and head rising from the fog, two faint eyes
+    const ug = new THREE.Group(), um = std(0x151a1f);
+    const bulk = new THREE.Mesh(new THREE.SphereGeometry(1, 24, 16), um); bulk.scale.set(13, 22, 11); bulk.position.y = 4;
+    ug.add(bulk);
+    for (const s of [-1, 1]) {
+      const eye = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dotTex, color: 0xcfe6ff, transparent: true, opacity: 0.6, depthWrite: false, blending: THREE.AdditiveBlending }));
+      eye.position.set(s * 4.5, 22, 12); eye.scale.set(3, 3, 1); ug.add(eye);
+    }
+    // the ferryman: a narrow dark boat, a hooded figure with a pole and a lantern
+    const fg = new THREE.Group(), fw = std(0x2a2420), robe = std(0x1d1f24);
+    const hull = new THREE.Mesh(new THREE.BoxGeometry(6, 0.6, 1.4), fw); hull.position.y = 0.2; fg.add(hull);
+    const fig = new THREE.Mesh(new THREE.ConeGeometry(0.55, 2.2, 8), robe); fig.position.set(-1.6, 1.6, 0); fg.add(fig);
+    const hood = new THREE.Mesh(new THREE.SphereGeometry(0.32, 10, 8), robe); hood.position.set(-1.6, 2.85, 0); fg.add(hood);
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 5, 6), fw); pole.position.set(-1.2, 2, 0.3); pole.rotation.z = 0.35; fg.add(pole);
+    const lamp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dotTex, color: 0xffc46b, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+    lamp.position.set(2.6, 1.6, 0); lamp.scale.set(2.2, 2.2, 1); fg.add(lamp);
+    // floating lanterns (tōrō nagashi)
+    const lg = new THREE.Group(), box = new THREE.BoxGeometry(0.55, 0.65, 0.55);
+    for (let i = 0; i < 22; i++) {
+      const l = new THREE.Mesh(box, new THREE.MeshBasicMaterial({ color: 0xffb35c, transparent: true }));
+      const glow = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dotTex, color: 0xffa04a, transparent: true, opacity: 0.5, depthWrite: false, blending: THREE.AdditiveBlending }));
+      glow.scale.set(2.4, 2.4, 1); l.add(glow);
+      lg.add(l); this.lanterns.push(l);
+    }
+    this.life = { calm: dg, stress: sg, anxiety: ug, low_mood: fg, drowsy: lg };
+    for (const [k, g] of Object.entries(this.life)) { g.visible = false; this.lifeW[k] = 0; this.scene.add(g); }
+  }
+
+  private updateSeaLife(dt: number, motion: number) {
+    const P = this.pos, T = this.terrain, t = this.time, hx = Math.cos(this.heading), hz = Math.sin(this.heading);
+    const at = (fwd: number, side: number): [number, number] => [P.x + hx * fwd - hz * side, P.z + hz * fwd + hx * side];
+    for (const [k, g] of Object.entries(this.life)) {
+      const want = this.shipMode && this.landRisen && this.realmName === k ? this.realmW : 0;
+      this.lifeW[k] += (want - this.lifeW[k]) * Math.min(1, dt * 0.6);
+      const w = this.lifeW[k];
+      g.visible = w > 0.02;
+      if (!g.visible) continue;
+      g.traverse(o => { const m = (o as THREE.Mesh).material as THREE.Material & { opacity: number } | undefined; if (m && "opacity" in m && !(o instanceof THREE.Sprite)) m.opacity = w; });
+      const wy = T.waterY;
+      if (k === "calm") this.dolphins.forEach((d, i) => {
+        const ph = (t * 0.32 * motion + i * 0.27) % 1, [x, z] = at(9 + i * 3 + ph * 6, (i % 2 ? 1 : -1) * (6 + i * 1.5));
+        const arc = Math.sin(ph * Math.PI * 2);   // leap out (positive), then swim under
+        d.position.set(x, wy - 1.2 + Math.max(-0.6, arc) * 2.6, z);
+        d.rotation.set(0, -this.heading, Math.cos(ph * Math.PI * 2) * 0.9, "YXZ");
+      });
+      if (k === "stress") {
+        const [x, z] = at(40, -18);
+        g.position.set(x, wy - 0.4 + Math.sin(t * 0.8 * motion) * 0.5, z);
+        g.rotation.y = -this.heading + 0.4;
+        g.children.forEach((c, i) => { if (i < 5) c.position.y = Math.sin(t * 1.3 * motion - i * 0.9) * 0.9 - 0.3; });
+      }
+      if (k === "anxiety") {
+        const [x, z] = at(80, 34);
+        g.position.set(x, wy - 30 + 30 * w + Math.sin(t * 0.2) * 1.5, z);
+        g.rotation.y = -this.heading - Math.PI / 2;
+      }
+      if (k === "low_mood") {
+        const [x, z] = at(30 + Math.sin(t * 0.05) * 6, 15);
+        g.position.set(x, wy + Math.sin(t * 0.9) * 0.08, z);
+        g.rotation.y = -this.heading;
+      }
+      if (k === "drowsy") this.lanterns.forEach((l, i) => {
+        const a = i * 2.4, r = 9 + (i % 7) * 4.5, [x, z] = at(Math.cos(a) * r + 8, Math.sin(a) * r);
+        l.position.set(x, wy + 0.3 + Math.sin(t * 1.1 + i) * 0.08, z);
+      });
+    }
+  }
+
+  /** The spirit ship: a pointed hull, a mast and a billowing sail; the explorer's light is its masthead lantern. */
+  private buildShip() {
+    const g = new THREE.Group();
+    const sh = new THREE.Shape();
+    sh.moveTo(-2.5, -0.95); sh.lineTo(1.1, -1.1); sh.quadraticCurveTo(2.6, -0.95, 3.4, 0); sh.quadraticCurveTo(2.6, 0.95, 1.1, 1.1);
+    sh.lineTo(-2.5, 0.95); sh.quadraticCurveTo(-2.95, 0, -2.5, -0.95);
+    const hullG = new THREE.ExtrudeGeometry(sh, { depth: 0.9, bevelEnabled: true, bevelThickness: 0.35, bevelSize: 0.3, bevelSegments: 3, curveSegments: 10 });
+    hullG.rotateX(-Math.PI / 2);
+    hullG.translate(0, -0.75, 0);
+    const planks = this.planks = plankTexture();
+    const wood = new THREE.MeshLambertMaterial({ color: 0x7a5434, emissive: 0x1e140c });
+    const hullWood = new THREE.MeshLambertMaterial({ color: planks ? 0xd9b899 : 0x7a5434, emissive: 0x1e140c, map: planks });
+    const hull = new THREE.Mesh(hullG, hullWood);
+    const deckG = new THREE.ShapeGeometry(sh, 10);
+    deckG.rotateX(-Math.PI / 2);
+    deckG.translate(0, 0.17, 0);
+    const deck = new THREE.Mesh(deckG, new THREE.MeshLambertMaterial({ color: planks ? 0xffffff : 0xb08a5c, map: planks }));
+    deck.scale.set(0.92, 1, 0.88);
+    const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.1, MAST + 0.4, 8), wood);
+    mast.position.set(0.3, MAST / 2, 0);
+    const spar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 3.2, 6), wood);
+    spar.rotation.x = Math.PI / 2;
+    spar.position.set(0.38, MAST - 0.55, 0);
+    const sg = new THREE.PlaneGeometry(2.9, 2.5, 8, 6);
+    const sp = sg.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < sp.count; i++) { const u = sp.getX(i) / 1.45, v = sp.getY(i) / 1.25; sp.setZ(i, 0.55 * (1 - u * u) * (1 - 0.5 * v * v)); }
+    sg.computeVertexNormals();
+    sg.rotateY(Math.PI / 2);
+    this.sail = new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: 0xf3ead6, emissive: 0x3d3a33, side: THREE.DoubleSide }));
+    this.sail.position.set(0.45, MAST - 1.85, 0);
+    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.06, 1.6, 6), wood);
+    bow.rotation.z = -Math.PI / 2 - 0.35;
+    bow.position.set(3.6, 0.55, 0);
+    // gunwale: a rounded rail along the hull's top edge, so the ship frames the view from the deck
+    const rim = sh.getPoints(24).map(p => new THREE.Vector3(p.x, 0.52, -p.y));
+    const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, true), 120, 0.06, 6, true),
+      new THREE.MeshLambertMaterial({ color: 0x4a3322, emissive: 0x120c07 }));
+    g.add(hull, deck, rail, mast, spar, this.sail, bow);
+    // parts that morph in with the tradition of the sea (scaled from 0 to 1 when it changes)
+    const dark = new THREE.MeshLambertMaterial({ color: 0x3a2a1e }), paint = new THREE.MeshLambertMaterial({ color: 0xf1ede4 }), ink = new THREE.MeshBasicMaterial({ color: 0x111111 });
+    const dragon = new THREE.Group();                                         // Norse: a carved dragon head on a high stem
+    const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.16, 1.5, 7), dark);
+    neck.rotation.z = -0.5; neck.position.set(3.55, 1.1, 0);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.75, 6), dark);
+    head.rotation.z = -Math.PI / 2; head.position.set(4.15, 1.75, 0);
+    dragon.add(neck, head);
+    const outrigger = new THREE.Group();                                     // Polynesian: a float on two booms
+    const ama = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 4.2, 8), wood);
+    ama.rotation.z = Math.PI / 2; ama.position.set(0.3, -0.25, 2.6);
+    outrigger.add(ama);
+    for (const x of [-0.9, 1.5]) { const boom = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 2.7), wood); boom.position.set(x, 0.2, 1.35); outrigger.add(boom); }
+    // a strip that follows the sail's curve at height y (sail space, before its quarter turn), lifted off it by `off`
+    const strip = (y: number, h: number, off: number, mat: THREE.Material) => {
+      const g2 = new THREE.PlaneGeometry(2.9, h, 10, 1), q = g2.attributes.position as THREE.BufferAttribute;
+      for (let i = 0; i < q.count; i++) { const u = q.getX(i) / 1.45, v = (q.getY(i) + y) / 1.25; q.setY(i, q.getY(i) + y); q.setZ(i, 0.55 * (1 - u * u) * (1 - 0.5 * v * v) + off); }
+      g2.computeVertexNormals(); g2.rotateY(Math.PI / 2);
+      return new THREE.Mesh(g2, mat);
+    };
+    const battens = new THREE.Group();                                       // Chinese and Japanese junk rig: battened sail
+    const battenMat = new THREE.MeshLambertMaterial({ color: 0x3a2a1e, side: THREE.DoubleSide });
+    for (let k = 0; k < 5; k++) { battens.add(strip(-1.0 + k * 0.5, 0.07, 0.03, battenMat), strip(-1.0 + k * 0.5, 0.07, -0.03, battenMat)); }
+    this.sail.add(battens);
+    const oculus = new THREE.Group();                                        // Greek: painted eyes on the bow
+    for (const z of [-0.98, 0.98]) {
+      const w = new THREE.Mesh(new THREE.CircleGeometry(0.2, 12), paint), p = new THREE.Mesh(new THREE.CircleGeometry(0.09, 10), ink);
+      w.position.set(2.75, -0.05, z * 0.93); p.position.set(2.75, -0.05, z * 0.95);
+      const face = z > 0 ? 0 : Math.PI; w.rotation.y = face; p.rotation.y = face;
+      oculus.add(w, p);
+    }
+    const stern = new THREE.Group();                                         // Egyptian: papyrus-bundle stern curling inboard
+    for (let k = 0; k < 6; k++) { const a = k / 5; const seg = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.12, 0.42, 6), wood); seg.position.set(-2.7 - 0.25 * Math.sin(a * 2.2), 0.4 + a * 1.6, 0); seg.rotation.z = 0.4 + a * 1.6; stern.add(seg); }
+    this.shipParts = { norse: dragon, polynesian: outrigger, junk: battens, greek: oculus, egyptian: stern };
+    for (const part of Object.values(this.shipParts)) { part.scale.setScalar(0.001); part.visible = false; if (part !== battens) g.add(part); }
+    this.sailBands = new THREE.Group();                                      // one gold band per stage cleared, sewn on both faces
+    const gold = new THREE.MeshBasicMaterial({ color: 0xffcf6b, side: THREE.DoubleSide });
+    for (let k = 0; k < 5; k++) {
+      const band = new THREE.Group();
+      band.add(strip(0.95 - k * 0.2, 0.09, 0.02, gold), strip(0.95 - k * 0.2, 0.09, -0.02, gold));
+      band.visible = false; this.sailBands.add(band);
+    }
+    this.sail.add(this.sailBands);
+    this.hullMat = hullWood;
+    g.visible = false;
+    this.ship = g;
+    this.scene.add(g);
+  }
+
+  // ---------------------------------------------------------------- the ship reflects you
+  /** Sail colour follows the state; in a stage the sail is reefed and unfurls as calm builds (the ship itself shows
+   * the regulation); it billows with speed; a gold band is sewn on for each stage cleared; and the rig takes the
+   * form of the tradition whose sea it sails (dragon prow, outrigger, junk battens, painted eyes, papyrus stern). */
+  private updateShipLook(dt: number) {
+    const k = 1 - Math.exp(-dt * 1.5);
+    const name = this.realmName;
+    const S = this.stage;
+    const reefT = S && S.phase === "storm" ? 0.42 + 0.58 * this.calmMeter : name === "drowsy" ? 0.75 : 1;
+    this.reef += (reefT - this.reef) * k;
+    const billow = clamp(0.35 + this.shipSpeed / 8, 0.35, 1.25);
+    this.sail.scale.set(billow, this.reef, 1);
+    this.sail.position.y = MAST - 0.6 - 1.25 * this.reef;
+    const sailC = this.tmpC.set(SAIL_COLOR[name ?? "calm"]);
+    const sm = this.sail.material as THREE.MeshLambertMaterial;
+    sm.color.lerp(sailC, k);
+    // the hull colour multiplies the planking; an Inuit sea gets a seal-skin hull (umiak), so no planks
+    const skin = this.myth?.culture === "inuit";
+    if (this.planks && (this.hullMat.map === null) !== skin) { this.hullMat.map = skin ? null : this.planks; this.hullMat.needsUpdate = true; }
+    this.hullMat.color.lerp(this.tmpC2.set(skin ? 0xb79a72 : !this.planks ? (name === "low_mood" ? 0x5e4a38 : 0x7a5434) : name === "low_mood" ? 0x9a8470 : 0xd9b899), k);
+    const cul = this.myth?.culture ?? null;
+    const want: Record<string, boolean> = { norse: cul === "norse", polynesian: cul === "polynesian", junk: cul === "chinese" || cul === "japanese",
+      greek: cul === "greek", egyptian: cul === "egyptian" };
+    for (const [key, part] of Object.entries(this.shipParts)) {
+      const target = want[key] ? 1 : 0, sc = part.scale.x + (target - part.scale.x) * k;
+      part.scale.setScalar(Math.max(0.001, sc));
+      part.visible = sc > 0.01;
+    }
+    this.sailBands.children.forEach((b, i) => { b.visible = i < this.stages.length; });
+    // the lantern swells with the breathing pace
+    const hb = this.carried ? 9 + Math.sin(this.time * 5) * 0.8 : 5 + 2.5 * this.paceK * this.breathPhase;
+    this.halo.scale.setScalar(hb);
+  }
+  private shipSpeed = 0;
+  private tmpC2 = new THREE.Color();
+  /** Breathing pace, 0 (out) .. 1 (in), one breath per 10 s: 4 s in, 6 s out. paceK is how strongly the sea shows it. */
+  breathPhase = 0;
+  /** A HUD dot that grows and shrinks with the pace (set by the app). */
+  breathEl: HTMLElement | null = null;
+  private paceK = 0;
+  private breathT = 0;
+  private updateBreath(dt: number) {
+    const want = this.stage?.phase === "storm" ? (this.stage.breathe ? 1 : 0.55) : 0;
+    this.paceK += (want - this.paceK) * Math.min(1, dt * 0.8);
+    this.breathT = (this.breathT + dt) % 10;
+    const u = this.breathT;
+    this.breathPhase = u < 4 ? Math.sin((Math.PI / 2) * (u / 4)) ** 2 : Math.cos((Math.PI / 2) * ((u - 4) / 6)) ** 2;
+    if (this.breathEl && !this.breathEl.hidden) this.breathEl.style.transform = `scale(${(0.55 + 0.75 * this.breathPhase).toFixed(3)})`;
+  }
+
+  /** The tradition new waters take on: the current realm's (Greek on the open sea). */
+  private cultureNow(): Culture { return this.myth?.culture ?? "greek"; }
+  private myth: Myth | null = null;   // the myth drawn for the current realm
+
+  /** Discover landmarks the explorer comes close to; choose the next one to head for. */
+  private updateVoyage(dt: number) {
+    const P = this.pos, T = this.terrain;
+    T.claimRegions(P.x, P.z, 130, this.cultureNow());   // waters coming into view take the tradition of the state you are in
+    if (!this.landRisen) { this.goal = null; return; }   // nothing to discover on the open sea
+    if (this.specV.landmarks <= 0) { this.goal = null; return; }
+    for (const L of T.landmarksNear(P.x, P.z, this.shipMode ? DISCOVER_R * 1.6 : DISCOVER_R)) {
+      if (this.found.has(L.key)) continue;
+      const d: Discovery = { name: L.name, kind: L.kind, x: L.x, z: L.z, t: this.time, v: this.cur.v, a: this.cur.a };
+      this.found.set(L.key, d);
+      this.log.push(d);
+      this.showToast(L.name, this.log.length);
+      this.addLabel(L);
+      this.onDiscover?.(d, this.log.length);
+      if (this.goal?.key === L.key) this.goal = null;
+    }
+    if (this.goal && (this.found.has(this.goal.key) || this.time - this.goalSince > 50)) {   // reached, or out of reach
+      if (!this.found.has(this.goal.key)) this.skip.add(this.goal.key);
+      this.goal = null;
+    }
+    if (!this.goal) {
+      let best: Landmark | null = null, bd = 1e9;
+      for (const L of T.landmarksNear(P.x, P.z, 300)) {
+        if (this.found.has(L.key) || this.skip.has(L.key)) continue;
+        const d = Math.hypot(L.x - P.x, L.z - P.z);
+        if (d < bd) { bd = d; best = L; }
+      }
+      if (best) { this.goal = best; this.goalSince = this.time; }
+    }
+    // labels: names float over discovered landmarks nearby
+    for (const [k, sp] of this.labels) {
+      const d = Math.hypot(sp.position.x - P.x, sp.position.z - P.z);
+      if (d > 260) { this.scene.remove(sp); (sp.material as THREE.SpriteMaterial).map?.dispose(); sp.material.dispose(); this.labels.delete(k); continue; }
+      (sp.material as THREE.SpriteMaterial).opacity = clamp(1.4 - d / 140, 0, 0.95) * clamp((d - 30) / 30, 0, 1);   // fades out up close
+    }
+    void dt;
+  }
+
+  private addLabel(L: Landmark) {
+    if (this.labels.has(L.key) || typeof document === "undefined") return;
+    const c = document.createElement("canvas");
+    c.width = 512; c.height = 96;
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.font = "600 44px Georgia, 'Times New Roman', serif";
+    g.textAlign = "center"; g.textBaseline = "middle";
+    g.shadowColor = "rgba(0,0,0,0.85)"; g.shadowBlur = 10;
+    g.fillStyle = "#fff4d8";
+    g.fillText(L.name, 256, 48);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
+    sp.scale.set(17, 3.2, 1);
+    sp.position.set(L.x, L.y + 22 * L.size, L.z);
+    this.scene.add(sp);
+    this.labels.set(L.key, sp);
+  }
+
+  private showToast(name: string, n: number, kicker = "Discovered", sub = `${n} landmark${n === 1 ? "" : "s"} in the logbook`) {
+    if (!this.toast) return;
+    this.toast.textContent = "";
+    const a = document.createElement("div");
+    a.textContent = kicker;
+    a.style.cssText = "font:600 10px system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#ffd58a";
+    const b = document.createElement("div");
+    b.textContent = name;
+    b.style.cssText = "font:600 16px Georgia,'Times New Roman',serif;margin-top:1px";
+    const c = document.createElement("div");
+    c.textContent = sub;
+    c.style.cssText = "font:11px system-ui,sans-serif;opacity:.8;margin-top:1px;max-width:320px";
+    this.toast.append(a, b, c);
+    this.toast.style.opacity = "1";
+    this.toast.style.transform = "translate(-50%, 0)";
+    this.toastTimer = 3;
+  }
+
+  /** Seabirds circle the explorer: a flock when the state is pleasant, a few when it is not, almost none at night. */
+  private updateBirds(va: number) {
+    const night = this.specV.time === "night" || this.specV.style === "neon";
+    const n = Math.round(NB * clamp(0.15 + 0.85 * va, 0, 1) * (night ? 0.15 : 1) * (this.reducedMotion ? 0.5 : 1));
+    this.birds.count = n * 2;
+    if (!n) return;
+    const T = this.terrain, P = this.pos, m = new THREE.Matrix4(), r = new THREE.Matrix4(), f = new THREE.Matrix4(), sc = new THREE.Matrix4();
+    const base = Math.max(T.waterY, T.surface(P.x, P.z));
+    for (let i = 0; i < n; i++) {
+      const w = 0.18 + 0.05 * (i % 4), ph = i * 2.399, R = 12 + (i % 5) * 5, t = this.time;
+      const a = t * w * (i % 2 ? 1 : -1) + ph;
+      const x = P.x + Math.cos(a) * R + Math.sin(t * 0.07 + i) * 6, z = P.z + Math.sin(a) * R;
+      const y = base + 24 + (i % 3) * 5 + Math.sin(t * 0.5 + ph) * 1.5;   // above the chase camera
+      const dir = a + (i % 2 ? Math.PI / 2 : -Math.PI / 2);
+      const flap = Math.sin(t * (7 + (i % 3)) + ph) * 0.55;
+      for (const side of [1, -1]) {
+        m.makeTranslation(x, y, z);
+        r.makeRotationY(-dir);
+        f.makeRotationX(flap);
+        sc.makeScale(0.75, 1, side * 0.75);
+        m.multiply(r).multiply(sc).multiply(f);
+        this.birds.setMatrixAt(i * 2 + (side > 0 ? 0 : 1), m);
+      }
+    }
+    this.birds.instanceMatrix.needsUpdate = true;
+  }
+
+  private startWorker() {
+    const src = (globalThis as { __EMOTIF_CHUNK_WORKER?: string }).__EMOTIF_CHUNK_WORKER;
+    if (!src || typeof Worker === "undefined" || typeof Blob === "undefined") return;
+    try {
+      const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+      const w = new Worker(url);
+      w.onmessage = e => this.onChunk(e.data);
+      w.onerror = () => { w.terminate(); if (this.worker === w) { this.worker = null; this.pending.clear(); } };   // fall back to this thread
+      w.postMessage({ type: "spec", spec: this.specV, gen: this.gen });
+      this.worker = w;
+    } catch { this.worker = null; }
+  }
+
+  /** Replace the inner world. The explorer stays where it is if there is land there. */
+  setSpec(spec: WorldSpec) {
+    this.specV = validateSpec(spec);
+    this.terrain = new Terrain(this.specV);
+    for (const c of this.chunks.values()) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); }
+    this.chunks.clear();
+    this.gen++;
+    this.pending.clear();
+    this.arrived = [];
+    this.worker?.postMessage({ type: "spec", spec: this.specV, gen: this.gen });
+    const st = this.specV.style;
+    this.U.uBlock.value = st === "voxel" ? 1 : 0;
+    this.U.uToon.value = st === "dream" ? 1 : 0;
+    this.U.uNeon.value = st === "neon" ? 1 : 0;
+    this.U.uNatural.value = st === "natural" ? 1 : 0;
+    // the natural sea is opaque and drawn before the land, so the sea floor under it is never shaded (most of the
+    // world in ship mode lies under water; at 94 % opacity it was shaded in full and then painted over)
+    const wm = this.water.material as THREE.ShaderMaterial;
+    if (wm.transparent !== (st !== "natural")) { wm.transparent = st !== "natural"; wm.needsUpdate = true; }
+    this.water.renderOrder = st === "natural" ? -0.5 : 0;
+    this.U.uSnow.value = this.specV.terrain.height * 0.86;
+    this.chunkMood.clear();
+    this.applySky();
+    if (this.ring) this.clearProps();
+    this.water.position.y = this.terrain.waterY;
+    this.U.uWaterY.value = this.terrain.waterY;
+    // voyage state belongs to one world
+    for (const sp of this.labels.values()) { this.scene.remove(sp); (sp.material as THREE.SpriteMaterial).map?.dispose(); sp.material.dispose(); }
+    this.labels.clear(); this.found.clear(); this.log = []; this.skip.clear(); this.goal = null;
+    this.mapLand = null; this.mapJob = null; this.chapters = [];
+    const sea = this.specV.terrain.islands && this.specV.terrain.water >= 0.45 ? (this.terrain.spawnSea(this.pos.x, this.pos.z, 26) ?? this.terrain.spawnSea(this.pos.x, this.pos.z)) : null;
+    this.shipMode = !!sea;
+    if (this.ship) this.ship.visible = this.shipMode;
+    const sp = sea ?? this.terrain.spawn(this.pos.x, this.pos.z);
+    const old = this.pos.clone();
+    this.pos.set(sp.x, this.terrain.surface(sp.x, sp.z) + (this.shipMode ? MAST : 4), sp.z);
+    if (this.controls) {
+      const off = this.camera.position.clone().sub(this.controls.target);
+      // natural: a low, grounded view that shows the horizon and sky
+      const [back, up] = this.shipMode ? [30, 12] : this.specV.style === "natural" ? [20, 6.5] : [24, 14];   // ship: a high chase view over the coast
+      if (off.lengthSq() < 1 || old.lengthSq() === 0) off.set(-Math.cos(this.heading) * back, up, -Math.sin(this.heading) * back);
+      this.controls.target.copy(this.pos);
+      this.camera.position.copy(this.pos).add(off);
+      this.controls.update();
+    }
+  }
+  get spec(): WorldSpec { return this.specV; }
+  /** The person's dominant calibrated state (or null). It picks the weather and thickens haze or cloud. */
+  setBrainState(name: string | null, live = name !== null, pCalm: number | null = null) { this.brainState = name; this.statesLive = live; this.calmP = pCalm; }
+  private calmP: number | null = null;   // personal-state model's probability of calm (feeds the calm meter when live)
+  private statesLive = false;   // a personal-state model is decoding: the realm follows it alone
+  get chunkCount(): number { return this.chunks.size; }
+  get viewRadius(): number { return this.radius; }
+  get featureCount(): number { let n = 0; for (const c of this.chunks.values()) n += c.features; return n; }
+
+  private onKey(e: KeyboardEvent, down: boolean) {
+    if (this.mode !== "world") return;
+    const k = ({ ArrowUp: "f", KeyW: "f", ArrowDown: "b", KeyS: "b", ArrowLeft: "l", KeyA: "l", ArrowRight: "r", KeyD: "r" } as Record<string, string>)[e.code];
+    if (!k) return;
+    e.preventDefault();
+    if (down) { this.keys.add(k); this.lastInteract = this.time; } else this.keys.delete(k);
+  }
+
+  /** Bring the chunks around the explorer up to date: missing chunks first (nearest first), then near chunks still
+   * at low detail. With a worker the jobs are queued (at most MAX_JOBS in flight) and arrive in onChunk; without one,
+   * or when sync is set, chunks are built here until budgetMs is spent. */
+  private streamChunks(budgetMs: number, sync = false) {
+    const ccx = Math.floor(this.pos.x / CHUNK), ccz = Math.floor(this.pos.z / CHUNK);
+    for (const [k, c] of this.chunks) {
+      const [x, z] = k.split(",").map(Number);
+      if (Math.max(Math.abs(x - ccx), Math.abs(z - ccz)) > this.radius + 1) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); this.chunks.delete(k); }
+    }
+    const need: [number, number, number, number][] = [];
+    for (let dz = -this.radius; dz <= this.radius; dz++) for (let dx = -this.radius; dx <= this.radius; dx++) {
+      const key = `${ccx + dx},${ccz + dz}`, lod = Math.max(Math.abs(dx), Math.abs(dz)) <= NEAR ? 0 : 1, c = this.chunks.get(key);
+      if (!c) need.push([dx * dx + dz * dz, ccx + dx, ccz + dz, lod]);
+      else if (c.lod > lod) need.push([1000 + dx * dx + dz * dz, ccx + dx, ccz + dz, lod]);
+    }
+    if (!need.length) return;
+    need.sort((p, q) => p[0] - q[0]);
+    if (this.worker && !sync) {
+      for (const [, cx, cz, lod] of need) {
+        if (this.pending.size >= MAX_JOBS) break;
+        const key = `${cx},${cz}`;
+        if (this.pending.get(key) === lod) continue;
+        this.pending.set(key, lod);
+        this.worker.postMessage({ type: "job", gen: this.gen, key, cx, cz, mood: this.moodFor(key), lod });
+      }
+      return;
+    }
+    const t0 = performance.now();
+    for (const [, cx, cz, lod] of need) {
+      const key = `${cx},${cz}`;
+      this.placeChunk(key, buildChunk(this.terrain, cx, cz, this.moodFor(key), lod), lod);
+      if (performance.now() - t0 > budgetMs) break;
+    }
+  }
+
+  /** The state a chunk grows from: fixed the first time the chunk is made, so revisited land looks the same. */
+  private moodFor(key: string): ChunkMood {
+    let mood = this.chunkMood.get(key);
+    if (!mood) {   // rounded so a rebuild is identical
+      mood = { v: Math.round(clamp(this.cur.v, -1, 1) * 10) / 10, a: Math.round(clamp(this.cur.a, -1, 1) * 10) / 10 };
+      if (this.chunkMood.size > 20000) this.chunkMood.clear();
+      this.chunkMood.set(key, mood);
+    }
+    // the region's tradition (fixed once its waters come into view) travels with the job, so the worker dresses
+    // its landmark the same way
+    const [cx, cz] = key.split(",").map(Number), rx = Math.floor(cx * CHUNK / REGION), rz = Math.floor(cz * CHUNK / REGION);
+    if (!this.terrain.hasCulture(rx, rz)) this.terrain.setCulture(rx, rz, this.cultureNow());
+    return { ...mood, culture: this.terrain.cultureAt(rx, rz) };
+  }
+
+  private placeChunk(key: string, g: ChunkGeometry, lod: number) {
+    const old = this.chunks.get(key);
+    if (old) { this.scene.remove(old.mesh); old.mesh.geometry.dispose(); }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute("position", new THREE.BufferAttribute(g.position, 3));
+    geom.setAttribute("normal", new THREE.BufferAttribute(g.normal, 3));
+    geom.setAttribute("aColor", new THREE.BufferAttribute(g.color, 3));
+    geom.setAttribute("aExtra", new THREE.BufferAttribute(g.extra, 2));
+    geom.setAttribute("aUv", new THREE.BufferAttribute(g.uv, 2));
+    geom.setIndex(new THREE.BufferAttribute(g.index, 1));
+    geom.computeBoundingSphere();
+    const mesh = new THREE.Mesh(geom, this.chunkMat);
+    mesh.matrixAutoUpdate = false;
+    this.scene.add(mesh);
+    this.chunks.set(key, { mesh, features: g.features, lod });
+  }
+
+  private onChunk(m: { gen: number; key: string; cx: number; cz: number; lod: number; g: ChunkGeometry }) {
+    if (m.gen !== this.gen) return;
+    const drop = () => { if (this.pending.get(m.key) === m.lod) this.pending.delete(m.key); };
+    const ccx = Math.floor(this.pos.x / CHUNK), ccz = Math.floor(this.pos.z / CHUNK);
+    if (Math.max(Math.abs(m.cx - ccx), Math.abs(m.cz - ccz)) > this.radius + 1) { drop(); return; }   // explorer has moved on
+    const have = this.chunks.get(m.key);
+    if (have && have.lod <= m.lod) { drop(); return; }                                                // already as detailed
+    this.arrived.push(m);   // placed by placeArrived (still counted as pending, so it is not requested again)
+  }
+  private arrived: { key: string; cx: number; cz: number; lod: number; g: ChunkGeometry }[] = [];
+  private placeArrived() {
+    for (let n = 0; n < 1 && this.arrived.length; n++) {   // one GPU upload a frame: no hitches while sailing
+      const m = this.arrived.shift()!, have = this.chunks.get(m.key);
+      if (this.pending.get(m.key) === m.lod) this.pending.delete(m.key);
+      if (have && have.lod <= m.lod) { n--; continue; }
+      this.placeChunk(m.key, m.g, m.lod);
+    }
+  }
+
+  /** Whether chunks are being built in a worker (tests). */
+  get workerActive(): boolean { return !!this.worker; }
+
+  /** Build every chunk around the explorer now (tests and screenshots). */
+  buildAll() { if (this.ok) this.streamChunks(1e9, true); }
+
+  private moveExplorer(dt: number, motion: number, ar: number, va: number) {
+    const T = this.terrain, m = this.specV.mood;
+    const turn = (this.keys.has("l") ? 1 : 0) - (this.keys.has("r") ? 1 : 0);
+    let speed = 0;
+    if (this.explore) {
+      // a steady course: the mind doesn't have to steer. Focus fills the sails; near an unlit beacon the ship heaves to
+      // the wind follows the mood: a pleasant state fills the sails, an unpleasant one is a headwind
+      speed = this.shipMode ? (3 + 3.4 * va * m + 1.4 * ar * m + 2 * (1 - m)) * motion : (4.5 + 2.5 * ar * m) * motion;
+      if (this.slowT > 0) speed *= 0.25;                 // scraped the rocks
+      if (this.stage?.phase === "storm") speed *= 0.35 + 0.65 * this.calmMeter;   // the storm holds the ship until the mind settles
+      if (this.time < this.sailUntil) speed *= this.sailK;
+      if (!this.goal) this.heading += (Math.sin(this.time * 0.13) * 0.5 + Math.sin(this.time * 0.051 + 1.3) * 0.5) * 0.25 * dt;
+      if (!this.specV.terrain.islands) {         // keep to land: steer toward higher ground when the sea is ahead
+        const ahead = (a: number) => T.surface(this.pos.x + Math.cos(a) * 14, this.pos.z + Math.sin(a) * 14);
+        if (ahead(this.heading) <= T.waterY + 0.01) this.heading += (ahead(this.heading + 0.6) >= ahead(this.heading - 0.6) ? 1 : -1) * 0.9 * dt;
+      }
+    }
+    if (this.shipMode && this.explore && !this.keys.size) speed *= this.navigate(dt);   // pilot: open water toward the next landmark
+    else if (this.explore && this.goal && !this.keys.size) {   // on land: head for the next landmark
+      const want = Math.atan2(this.goal.z - this.pos.z, this.goal.x - this.pos.x);
+      const d = Math.atan2(Math.sin(want - this.heading), Math.cos(want - this.heading));
+      this.heading += d * Math.min(1, dt * (this.shipMode ? 0.6 : 0.4));
+    }
+    if (this.keys.has("f")) speed = Math.max(speed, 6) * 1.8;
+    if (this.keys.has("b")) speed = -4;
+    this.heading -= turn * 1.4 * dt;
+    const nx = this.pos.x + Math.cos(this.heading) * speed * dt, nz = this.pos.z + Math.sin(this.heading) * speed * dt;
+    const bowX = nx + Math.cos(this.heading) * 4, bowZ = nz + Math.sin(this.heading) * 4;   // the bow, not just the mast, stays in deep water
+    if (this.shipMode && (T.height(nx, nz) > T.waterY - 0.8 || T.height(bowX, bowZ) > T.waterY - 0.8)) {   // shallows: stop and come about
+      this.stuck += dt;
+      this.heading += 1.2 * dt;
+    } else {
+      this.stuck = 0;
+      this.pos.x = nx; this.pos.z = nz;
+    }
+    if (this.shipMode && this.stuck > 6) {              // boxed into a cove: back out to open sea
+      const sea = T.spawnSea(this.pos.x, this.pos.z);
+      if (sea) { this.pos.x = sea.x; this.pos.z = sea.z; }
+      this.stuck = 0;
+    }
+    const alt = this.shipMode ? T.waterY + MAST : T.surface(this.pos.x, this.pos.z) + 3.5 + 2.5 * va * m;
+    this.pos.y += (alt - this.pos.y) * Math.min(1, dt * 2);
+    this.shipSpeed = speed / Math.max(motion, 1e-3);
+  }
+
+  /** The ship's pilot. Every 0.15 s it scores headings within ±100° of the bow: open water along the heading
+   * (shore and rocks it has decided to avoid count as obstacles) and closeness to the course for the next
+   * landmark's anchorage. It turns smoothly toward the best and slows when the water ahead is tight. Returns a
+   * speed factor. Rocks still "ahead" (not yet avoided) are not obstacles: avoiding them is up to the mind. */
+  private navigate(dt: number): number {
+    const T = this.terrain, P = this.pos;
+    this.navT -= dt;
+    if (this.navT <= 0) {
+      this.navT = 0.15;
+      const rocks = this.hazards.filter(h => h.state !== "ahead");
+      const clear = (a: number) => {
+        const cx = Math.cos(a), cz = Math.sin(a);
+        for (let r = 3; r <= 48; r += 3) {
+          const x = P.x + cx * r, z = P.z + cz * r;
+          if (T.height(x, z) > T.waterY - 1.6) return r - 3;                  // shallows count as shore (keeps the hull off the beach)
+          for (const h of rocks) if (Math.hypot(h.x - x, h.z - z) < 8) return r - 3;
+        }
+        return 48;
+      };
+      let want = this.heading;
+      if (this.stage?.phase === "gate") want = Math.atan2(this.stage.gz - P.z, this.stage.gx - P.x);
+      else if (this.time < this.helmUntil) want = this.helmHeading;
+      else if (this.goal) {
+        if (!this.goalPt || this.goalPtKey !== this.goal.key) {
+          this.goalPt = T.spawnSea(this.goal.x, this.goal.z, 10); this.goalPtKey = this.goal.key;   // anchorage off the landmark
+        }
+        if (this.goalPt) want = Math.atan2(this.goalPt.z - P.z, this.goalPt.x - P.x);
+      }
+      let best = this.heading, bs = -1e9;
+      for (let k = -9; k <= 9; k++) {
+        const a = this.heading + k * 0.19, c = clear(a);
+        const s = 1.3 * Math.min(1, c / 36) + 0.7 * Math.cos(a - want) - 0.03 * Math.abs(k) - (c < 15 ? 2.5 : 0);
+        if (s > bs) { bs = s; best = a; }
+      }
+      this.navWant = best;
+      this.navClear = clear(this.heading);
+    }
+    const d = Math.atan2(Math.sin(this.navWant - this.heading), Math.cos(this.navWant - this.heading));
+    this.heading += clamp(d, -1, 1) * Math.min(1, dt * 1.6);
+    return clamp((this.navClear - 4) / 14, 0.45, 1);
+  }
+  private navT = 0;
+  private navWant = 0;
+  private navClear = 48;
+  private goalPt: { x: number; z: number } | null = null;
+  private goalPtKey = "";
+
+  private updateWorld(dt: number, motion: number) {
+    const v = this.cur.v, a = this.cur.a, ar = (a + 1) / 2, va = (v + 1) / 2, neg = Math.max(0, -v), pos = Math.max(0, v);
+    const spec = this.specV, m = spec.mood, U = this.U, tod = TOD[spec.time], neon = spec.style === "neon";
+    const [aTop, aHor, , , aAcc] = paletteAt(v, a);
+    const P = spec.palette;
+
+    // light and colour: the prompt's palette, the time of day, then the decoded state (scaled by spec.mood)
+    const top = new THREE.Color(P.sky).lerp(new THREE.Color(tod.sky[0]), tod.sky[1]).lerp(aTop, m * 0.3);
+    const hor = new THREE.Color(P.horizon).lerp(new THREE.Color(tod.hor[0]), tod.hor[1]).lerp(aHor, m * 0.3);
+    if (neon) { top.lerp(new THREE.Color("#0a0418"), 0.85); hor.lerp(new THREE.Color(P.accent).lerp(new THREE.Color("#2a0f3f"), 0.55), 0.8); }
+    if (spec.style === "natural" && this.skyInfo) {   // match the photo (at night only a little: its horizon is town glow)
+      const k = spec.time === "night" ? 0.25 : 0.75;
+      top.lerp(this.skyInfo.top, k); hor.lerp(this.skyInfo.horizon, k);
+      if (spec.time === "night") hor.multiplyScalar(0.55);
+    }
+    this.updateRealm(dt);
+    const R = this.realmName ? REALMS[this.realmName] : null, rw = R ? this.realmW * (0.4 + 0.6 * m) : 0;
+    if (R) { top.lerp(new THREE.Color(this.myth?.sky ?? R.sky), 0.75 * rw); hor.lerp(new THREE.Color(this.myth?.hor ?? R.hor), 0.75 * rw); }
+    U.uTop.value.copy(top);
+    U.uHorizon.value.copy(hor);
+    U.uFogColor.value.copy(hor);
+    if (spec.style === "natural") U.uFogColor.value.lerp(top, 0.35);   // haze takes the sky's blue, not the horizon's glow
+    if (neon) U.uFogColor.value.set("#12081f").lerp(new THREE.Color(P.accent), 0.08);
+    U.uSky.value.copy(hor).lerp(top, 0.5);
+    U.uSunDir.value.copy(tod.sun);
+    if (spec.style === "natural" && spec.time === "day") U.uSunDir.value.set(0.62, 0.52, 0.58).normalize();   // lower sun: shaped light
+    const sky = this.skyInfo;
+    if (spec.style === "natural" && sky) {
+      // light comes from where the photographed sun is (its elevation), the sky turned to put it at our azimuth
+      const az = Math.atan2(U.uSunDir.value.z, U.uSunDir.value.x);
+      if (spec.time !== "night") {
+        const el = clamp(sky.sunV, 0.06, 0.95) * Math.PI / 2;
+        U.uSunDir.value.set(Math.cos(el) * Math.cos(az), Math.sin(el), Math.cos(el) * Math.sin(az));
+      }
+      U.uSkyRot.value = sky.sunU - (az / (2 * Math.PI) + 0.5);
+    }
+    U.uSunColor.value.set(tod.sunColor).multiplyScalar(tod.sunI * (0.85 + 0.3 * va * m) * (neon ? 0.5 : 1));
+    U.uAmbSky.value.copy(top).lerp(hor, 0.5).multiplyScalar(tod.amb * 1.2);
+    U.uAmbGround.value.set(P.low).multiplyScalar(tod.amb * 0.5);
+    U.uAccent.value.set(P.accent).lerp(aAcc, m * 0.25);
+    // the sea follows the state: grey and rough when unpleasant and aroused, clear turquoise when pleasant
+    U.uWater.value.set(P.water).lerp(new THREE.Color("#46545c"), clamp(m * neg * (0.45 + 0.55 * ar), 0, 0.8)).lerp(new THREE.Color("#22c7c4"), clamp(0.35 * m * pos, 0, 0.35));
+    U.uFoam.value = clamp(m * neg * ar * 2 + (this.brainState === "anger" || this.brainState === "stress" ? 0.4 * m : 0), 0, 1);
+    U.uNight.value = neon ? 1 : tod.night;
+    U.uGlow.value = clamp(tod.glow + 0.3 * m * pos, 0, 1);
+    U.uBloom.value = clamp(1 + 0.5 * m * v, 0.4, 1.5);
+    U.uSat.value = clamp((spec.style === "dream" ? 0.92 : 1) + 0.4 * m * v, 0.55, 1.4);
+    U.uBright.value = 1 + 0.12 * m * v;
+    const warm = m * pos, cool = m * neg;
+    U.uTint.value.set((1 + 0.06 * warm) * (1 - 0.1 * cool), (1) * (1 - 0.04 * cool), (1 - 0.1 * warm) * (1 + 0.08 * cool));
+    U.uFogDensity.value = (1.15 / (this.radius * CHUNK)) * (1 + 0.9 * m * neg) * (spec.style === "natural" ? 0.5 : 1) * (this.shipMode ? 0.7 : 1);   // clear sea air
+    U.uSway.value = (0.25 + 1.6 * ar * m) * motion;
+    U.uWave.value = (0.3 + 0.9 * ar + 0.5 * U.uFoam.value) * (1 + 0.45 * this.paceK * (this.breathPhase - 0.5));
+    // sky: cloud cover follows unpleasantness, storms need unpleasant + aroused; clouds move with arousal
+    U.uCloud.value = clamp(0.22 + 0.55 * m * neg + 0.12 * m * ar * neg, 0, 0.95);
+    U.uStorm.value = clamp(m * neg * ar * 1.6, 0, 1);
+    if (R) {   // the chapter's realm (one of the six states) reshapes light, sky and sea
+      const mixv = (x: number, y: number) => x + (y - x) * rw;
+      U.uTint.value.set(U.uTint.value.x * mixv(1, R.tint[0]), U.uTint.value.y * mixv(1, R.tint[1]), U.uTint.value.z * mixv(1, R.tint[2]));
+      U.uSat.value = mixv(U.uSat.value, R.sat);
+      U.uBright.value *= mixv(1, R.bright);
+      U.uFogDensity.value *= mixv(1, R.fog);
+      const calmed = this.stage ? this.calmMeter : 0;   // regulating visibly calms the stage's sea
+      U.uFogDensity.value *= 1 - 0.45 * calmed * (R.fog > 1 ? 1 : 0);
+      U.uCloud.value = mixv(U.uCloud.value, R.cloud + (0.2 - R.cloud) * calmed);
+      U.uStorm.value = mixv(U.uStorm.value, R.storm * (1 - calmed));
+      const f0 = U.uFoam.value;
+      U.uFoam.value = mixv(f0, R.foam * (1 - 0.85 * calmed));
+      U.uWave.value += 0.5 * (U.uFoam.value - f0);
+      U.uWater.value.lerp(new THREE.Color(this.myth?.water ?? R.water), 0.8 * rw);
+      U.uNight.value = Math.max(U.uNight.value, R.night * rw);
+      U.uSunColor.value.multiplyScalar(mixv(1, R.bright));
+    }
+    this.cloudT += dt * (0.004 + 0.03 * ar) * motion;
+    U.uCloudT.value = this.cloudT;
+    this.waterTime += dt * (0.4 + 1.2 * ar) * motion;
+    U.uWaterTime.value = this.waterTime;
+    U.uTime.value = this.time;
+    // built-in materials (explorer, beacons, weather) use three's fog: give it the graded horizon
+    const g = this.tmpC.copy(U.uFogColor.value), l = 0.2126 * g.r + 0.7152 * g.g + 0.0722 * g.b, s = U.uSat.value, tint = U.uTint.value, b = U.uBright.value;
+    g.setRGB((l + (g.r - l) * s) * tint.x * b, (l + (g.g - l) * s) * tint.y * b, (l + (g.b - l) * s) * tint.z * b);
+    (this.scene.fog as THREE.FogExp2).color.copy(g);
+    (this.scene.fog as THREE.FogExp2).density = U.uFogDensity.value;
+    U.uFar.value = (this.radius + 0.35) * CHUNK;
+    U.uSink.value = this.shipMode ? 1 : 0;
+    const em = this.openSea ? 0 : 1;   // islands rise over ~6 s, smoothly
+    if (U.uEmerge.value !== em) {
+      U.uEmerge.value = em > U.uEmerge.value ? Math.min(1, U.uEmerge.value + dt * 0.17) : Math.max(0, U.uEmerge.value - dt * 0.5);
+      if (em === 1 && U.uEmerge.value === 1) this.showToast(this.specV.name, 1, "Land ahead", "Grown from your resting brain signal");
+    }
+
+    this.hemi.color.copy(U.uAmbSky.value).multiplyScalar(1.6);
+    this.hemi.groundColor.copy(U.uAmbGround.value).multiplyScalar(1.6);
+    this.sunLight.color.copy(U.uSunColor.value);
+    this.sunLight.position.copy(this.pos).addScaledVector(U.uSunDir.value, 50);
+    this.sunLight.target.position.copy(this.pos);
+    this.updateVoyage(dt);
+    this.moveExplorer(dt, motion, ar, va);
+    const vr = this.inVR, deck = this.deckView, firstPerson = vr || deck;
+    const prev = this.controls.target.clone();
+    this.controls.target.copy(this.pos);
+    if (!firstPerson) this.camera.position.add(this.pos.clone().sub(prev));
+    if (!firstPerson && this.autoRotate && this.time - this.lastInteract > 3 && (this.explore || this.keys.size)) {
+      const off = this.camera.position.clone().sub(this.pos);
+      const az = Math.atan2(off.z, off.x), want = this.heading + Math.PI;
+      let d = want - az;
+      d = Math.atan2(Math.sin(d), Math.cos(d));
+      const rot = d * Math.min(1, dt * 0.6);
+      const r = Math.hypot(off.x, off.z);
+      off.x = Math.cos(az + rot) * r; off.z = Math.sin(az + rot) * r;
+      this.camera.position.copy(this.pos).add(off);
+    }
+    // never inside trees or buildings: over land at sea the camera keeps above the canopy
+    const gnd = this.terrain.surface(this.camera.position.x, this.camera.position.z);
+    const floor = gnd + (this.shipMode && gnd > this.terrain.waterY + 0.3 ? 17 : 1.5);
+    this.camFloor = floor > this.camFloor ? this.camFloor + (floor - this.camFloor) * Math.min(1, dt * 4) : floor;   // rise smoothly at the coast
+    if (!firstPerson && this.camera.position.y < this.camFloor) this.camera.position.y = this.camFloor;
+    if (this.mode === "world" && !firstPerson) {   // keep the explorer in sight: rise over any hill between the camera and it
+      const t = this.controls.target, c = this.camera.position;
+      let need = -Infinity;
+      for (let k = 1; k <= 8; k++) {
+        const f = k / 9, gs = this.terrain.surface(t.x + (c.x - t.x) * f, t.z + (c.z - t.z) * f), g = gs + (this.shipMode && gs > this.terrain.waterY + 0.3 ? 14 : 1.2);
+        need = Math.max(need, t.y + (g - t.y) / f);
+      }
+      need = Math.min(need, t.y + 70);
+      if (need > c.y) c.y += (need - c.y) * Math.min(1, dt * 5);
+    }
+    if (deck) {   // stand at the bow: eye height on the rig, looking where you've dragged
+      this.camera.position.set(0, 1.6, 0);
+      this.camera.rotation.set(this.lookPitch, -this.lookYaw, 0, "YXZ");
+    }
+    if (!firstPerson) this.controls.update();
+    const eye = firstPerson ? this.rig.position : this.camera.position;   // in VR the camera's own position is relative to the rig
+    this.sky.position.copy(eye);
+    this.water.position.x = Math.round(eye.x / CHUNK) * CHUNK;
+    this.water.position.z = Math.round(eye.z / CHUNK) * CHUNK;
+
+    (this.orb.material as THREE.MeshBasicMaterial).color.copy(U.uAccent.value).lerp(new THREE.Color(0xffffff), 0.35);
+    (this.halo.material as THREE.SpriteMaterial).color.copy(U.uAccent.value);
+    this.orb.position.copy(this.pos);
+    if (this.shipMode) {   // the ship rides the waves; the orb is its masthead lantern
+      const w = U.uWave.value * motion, t = this.time;
+      // in a stage the sea breathes: a slow swell at 6 breaths a minute (4 s up, 6 s down) to breathe along with
+      const pace = this.paceK * (this.breathPhase - 0.5);
+      const roll = Math.sin(t * 1.1) * 0.05 * w, pitch = Math.sin(t * 0.8 + 1) * 0.04 * w, bob = Math.sin(t * 1.3) * 0.12 * w + pace * 0.9;
+      this.ship.position.set(this.pos.x, this.terrain.waterY + bob, this.pos.z);
+      this.ship.rotation.set(roll, -this.heading, pitch, "YXZ");
+      this.ship.updateMatrixWorld();
+      this.orb.position.set(0.3, MAST + 0.35, 0).applyMatrix4(this.ship.matrixWorld);
+      if (this.inVR) { this.placeRig(); this.updateVrHud(dt); }
+      else if (this.deckView) this.placeRig();
+      this.orb.scale.setScalar(0.55);
+      this.updateShipLook(dt);
+    } else {
+      this.orb.scale.setScalar(1);
+      this.orb.position.y += Math.sin(this.time * 1.4) * 0.25;
+    }
+    this.updateBirds(va);
+    this.updateSeaLife(dt, motion);
+    if (this.mapCanvas && (this.mapTick++ % 6 === 0)) { this.mapCanvas.hidden = this.mode !== "world" || !this.landRisen; this.drawMap(); }
+    if (this.toast && this.toastTimer > 0) {
+      this.toastTimer -= dt;
+      if (this.toastTimer <= 0) { this.toast.style.opacity = "0"; this.toast.style.transform = "translate(-50%, -8px)"; }
+    }
+
+    this.updateWeather(dt, motion, v, a);
+    this.updateProps(dt, motion);
+    this.updateBreath(dt);
+  }
+
+  private updateWeather(dt: number, motion: number, v: number, a: number) {
+    const spec = this.specV;
+    let want: WType = spec.weather === "mood" ? (this.realmName ? REALMS[this.realmName].weather : (this.brainState && STATE_WEATHER[this.brainState]) || moodWeather(v, a)) : spec.weather;
+    if (spec.weather === "mood") {   // the state must hold for 3 s before the weather changes
+      if (want !== this.wPending) { this.wPending = want; this.wPendingFor = 0; }
+      this.wPendingFor += dt;
+      if (this.wPendingFor < 3 && want !== this.wType) want = this.wType;
+    }
+    const p = WX[this.wType];
+    if (want !== this.wType) {
+      this.wOpacity = Math.max(0, this.wOpacity - 0.8 * dt);
+      if (this.wOpacity === 0) {
+        this.wType = want;
+        const q = WX[want];
+        this.pMat.color.set(q.color);
+        this.pMat.size = q.size;
+        this.pMat.blending = q.add ? THREE.AdditiveBlending : THREE.NormalBlending;
+        this.pMat.needsUpdate = true;
+      }
+    } else {
+      const intensity = spec.weather === "mood" ? clamp(0.35 + Math.hypot(v, a), 0.35, 1) : 1;
+      const goal = p.opacity * intensity;
+      this.wOpacity += clamp(goal - this.wOpacity, -0.8 * dt, 0.8 * dt);
+    }
+    this.pMat.opacity = this.wOpacity;
+    this.points.visible = this.wOpacity > 0.005;
+    if (!this.points.visible) return;
+    const arr = this.points.geometry.attributes.position.array as Float32Array;
+    const c = this.camera.position, t = this.time, wind = (0.4 + 1.2 * (a + 1) / 2) * motion;
+    const wrap = (x: number, w: number) => ((x % w) + w * 1.5) % w - w / 2;
+    for (let i = 0; i < NP; i++) {
+      const k = this.pVel[i], ph = i * 0.618;
+      let x = arr[i * 3] + Math.sin(t * 0.7 + ph) * p.drift * wind * dt;
+      let y = arr[i * 3 + 1] + (p.vy * k + (this.wType === "fireflies" ? Math.sin(t * 0.9 + ph * 3) * 0.6 : 0)) * motion * dt;
+      let z = arr[i * 3 + 2] + Math.cos(t * 0.5 + ph) * p.drift * wind * dt;
+      x = c.x + wrap(x - c.x, BOX_W); y = c.y + wrap(y - c.y, BOX_H); z = c.z + wrap(z - c.z, BOX_W);
+      arr[i * 3] = x; arr[i * 3 + 1] = y; arr[i * 3 + 2] = z;
+    }
+    this.points.geometry.attributes.position.needsUpdate = true;
+  }
+
+  /** Leave one second of history on the explorer's path. */
+  /** Brain command for the objects (from interact.AlphaControl, every decoded window). */
+  setControl(command: "idle" | "focus" | "relax", level: number) { this.control = { command, level }; }
+
+  // ---------------------------------------------------------------- beacons (brain-controlled objects)
+  /** Each landmark has a fire. Near an unlit one, focusing (posterior alpha below baseline, interact.ts) kindles the
+   * masthead lantern; relaxing (alpha above baseline) sends the flame across to light the landmark's beacon. */
+  private beaconAt(L: Landmark): THREE.Vector3 { return new THREE.Vector3(L.beacon[0], L.beacon[1], L.beacon[2]); }
+
+  // ---------------------------------------------------------------- play: steer clear with focus, calm the sea with relaxing
+  /** Free play (not during a study protocol): rocks appear on the course, and unpleasant realms can be calmed. */
+  gameOn = true;
+  private hazards: { g: THREE.Group; x: number; z: number; state: "ahead" | "dodged" | "hit" }[] = [];
+  private nextHazardAt = 25;
+  private slowT = 0;
+  private lastCmd = "";
+  private relaxCool = 0;
+  private calmMeter = 0;
+  private regFrom: RealmName | null = null;
+  private rockGeo: THREE.BufferGeometry | null = null;
+  private rockMat: THREE.Material | null = null;
+  /** Rocks dodged and hit, and each recovery from an unpleasant realm (seconds from entering it to calm). */
+  dodges = 0;
+  calmDodges = 0;
+  hits = 0;
+  recoveries: { realm: RealmName; seconds: number; t: number }[] = [];
+  /** 0-1 progress of calming the current unpleasant realm (null when the realm is not one to calm). */
+  get calmProgress(): number | null { return this.gameOn && this.regFrom ? this.calmMeter : null; }
+
+  // ---------------------------------------------------------------- stages: the sea lets you go when your mind settles
+  /** An unpleasant realm is a stage. The decoder can't leave it: the storm holds the ship (headwind) until the calm
+   * meter is full, i.e. until calm has been sustained, not just glimpsed. Then a sea gate opens ahead, the ship sails
+   * through it, and a calm haven (12 s) follows. A paced-breathing guide (4 s in, 6 s out) appears if the meter stalls. */
+  private stage: Stage | null = null;
+  private havenUntil = 0;
+  private stageArm = 0;
+  /** Adaptive difficulty (shaping, as in clinical neurofeedback): the calm evidence a stage needs rises after a quick
+   * clear without the breathing guide and eases after a slow one, so training stays at the edge of what you can do. */
+  private calmBar = 0.35;
+  get calmLevel(): number { return Math.round((this.calmBar - 0.25) / 0.05) + 1; }
+  private gateMats: THREE.Material[] = [];
+  /** Cleared stages: seconds from entering to sailing out, and whether the breathing guide was shown. */
+  stages: { realm: RealmName; title: string; culture: Culture; seconds: number; breath: boolean; level: number; t: number }[] = [];
+  get stageInfo(): { title: string; ref: string; realm: RealmName; phase: "storm" | "gate"; progress: number; breathe: boolean; seconds: number; level: number } | null {
+    const S = this.stage;
+    return S ? { title: S.title, ref: S.ref, realm: S.realm, phase: S.phase, progress: this.calmMeter, breathe: S.breathe && S.phase === "storm", seconds: this.time - S.start, level: this.calmLevel } : null;
+  }
+
+  // ---------------------------------------------------------------- the brain helm and the lantern
+  /** Brain-only steering with one control signal: the helm sweeps port, ahead, starboard, ahead (2.2 s each) and a
+   * focus command takes the highlighted one (a scanning selector, as in single-switch interfaces). Port and
+   * starboard swing the course 45 degrees; ahead sets full sail. A relax command (outside a stage, without a flame
+   * to send) shortens sail. Near an unlit monument, focus kindles the masthead lantern; relaxing sends the flame. */
+  static readonly HELM = ["port", "ahead", "starboard", "ahead"] as const;
+  private helmT = 0;
+  private helmUntil = 0;
+  private helmHeading = 0;
+  private sailUntil = 0;
+  private sailK = 1;
+  private nearUnlit: Landmark | null = null;
+  private nearT = 0;
+  private flight: { from: THREE.Vector3; L: Landmark; t: number } | null = null;
+  /** The helm option under the selector now, or null when the helm isn't the thing focus would do. */
+  get helm(): "port" | "ahead" | "starboard" | null {
+    if (!this.helmLive) return null;
+    return World.HELM[Math.floor(this.helmT / 2.2) % 4];
+  }
+  private helmLive = false;
+  private playNow = false;
+  /** What a brain command does next near a monument: focus kindles the lantern, relax sends the flame. */
+  get lantern(): { step: "kindle" | "send"; name: string } | null {
+    if (this.carried) return { step: "send", name: this.carried.name };
+    return this.playNow && this.nearUnlit && !this.flight && !this.stage ? { step: "kindle", name: this.nearUnlit.name } : null;
+  }
+  get sailTrim(): "full" | "short" | null { return this.time < this.sailUntil ? (this.sailK > 1 ? "full" : "short") : null; }
+
+  private hazardAhead(): { g: THREE.Group; x: number; z: number; state: string } | null {
+    const P = this.pos, fx = Math.cos(this.heading), fz = Math.sin(this.heading);
+    for (const h of this.hazards) {
+      if (h.state !== "ahead") continue;
+      const dx = h.x - P.x, dz = h.z - P.z, d = Math.hypot(dx, dz);
+      if (d < 48 && (dx * fx + dz * fz) / Math.max(d, 1e-6) > 0.35) return h;
+    }
+    return null;
+  }
+
+  /** Put a cluster of sea rocks on the course ahead (also used by tests). Returns false if no open water there. */
+  spawnHazard(dist = 55): boolean {
+    const T = this.terrain, P = this.pos;
+    const open = (x: number, z: number) => { for (let q = 0; q < 6; q++) if (T.surface(x + Math.cos(q) * 7, z + Math.sin(q) * 7) > T.waterY + 0.05) return false; return true; };
+    let x = 0, z = 0, ok = false;
+    for (const dd of [dist, dist - 8, dist + 8]) for (const da of [0, 0.18, -0.18, 0.32, -0.32]) {   // somewhere ahead in open water
+      if (ok) break;
+      const a = this.heading + da + (Math.random() - 0.5) * 0.1;
+      x = P.x + Math.cos(a) * dd; z = P.z + Math.sin(a) * dd; ok = open(x, z);
+    }
+    if (!ok) return false;
+    if (!this.rockGeo) {
+      this.rockGeo = rockGeometry();
+      this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+    }
+    const g = new THREE.Group();
+    const n = 3 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < n; k++) {
+      const m = new THREE.Mesh(this.rockGeo, this.rockMat!);
+      const s = 1.6 + Math.random() * 1.8;
+      m.scale.set(s * (0.8 + Math.random() * 0.4), s * (1.4 + Math.random() * 1.6), s * (0.8 + Math.random() * 0.4));
+      m.position.set((Math.random() - 0.5) * 6, T.waterY + m.scale.y * 0.35, (Math.random() - 0.5) * 6);
+      m.rotation.set(Math.random() * 0.4, Math.random() * 6.28, Math.random() * 0.4);
+      g.add(m);
+    }
+    g.position.set(x, 0, z);
+    this.scene.add(g);
+    this.hazards.push({ g, x, z, state: "ahead" });
+    return true;
+  }
+
+  private updateProps(dt: number, motion: number) {
+    const P = this.pos, cmd = this.control.command, edge = cmd !== this.lastCmd;
+    this.lastCmd = cmd;
+    this.relaxCool = Math.max(0, this.relaxCool - dt);
+    this.slowT = Math.max(0, this.slowT - dt);
+    const play = this.interactive && this.gameOn && this.shipMode && this.landRisen;
+    // rocks on the course
+    if (play && this.explore && this.time > this.nextHazardAt && !this.hazards.some(h => h.state === "ahead")) {
+      this.nextHazardAt = this.time + (this.spawnHazard() ? 22 + Math.random() * 16 : 3);
+    }
+    const ahead = play ? this.hazardAhead() : null;
+    // what a command does depends on the moment: rocks first, then the lantern, then the helm
+    this.nearT -= dt;
+    if (this.nearT <= 0) {
+      this.nearT = 0.3;
+      this.nearUnlit = play ? this.terrain.landmarksNear(P.x, P.z, 75).filter(L => !this.lit.has(L.key))
+        .sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z))[0] ?? null : null;
+    }
+    if (!play) { this.carried = null; this.flight = null; }
+    this.playNow = play;
+    const gateOn = this.stage?.phase === "gate";
+    this.helmLive = play && !ahead && !this.carried && !this.flight && !this.nearUnlit && !gateOn;
+    if (this.helmLive) this.helmT += dt * motion; else this.helmT = 0;
+    if (cmd === "focus" && edge && play) {
+      if (ahead) {                                           // focus: steer clear
+        ahead.state = "dodged";
+        this.dodges++;
+        this.onInteract?.("dodge", { x: ahead.x, z: ahead.z, t: this.time, placed: this.dodges });
+      } else if (this.nearUnlit && !this.carried && !this.flight && !this.stage) {   // focus: kindle the masthead lantern
+        this.carried = this.nearUnlit;
+        this.onInteract?.("lift", { x: P.x, z: P.z, t: this.time, placed: this.lit.size });
+      } else if (this.helmLive) {
+        const opt = World.HELM[Math.floor(this.helmT / 2.2) % 4];
+        if (opt === "ahead") { this.sailK = 1.6; this.sailUntil = this.time + 8; }
+        else { this.helmHeading = this.heading + (opt === "port" ? -0.8 : 0.8); this.helmUntil = this.time + 10; }   // heading grows to starboard
+        this.helmT = 0;
+        this.onInteract?.("helm", { x: P.x, z: P.z, t: this.time, placed: opt === "port" ? -1 : opt === "starboard" ? 1 : 0 });
+      }
+    }
+    // a calm mind sees the rocks in time and the pilot steers round them; a stressed one needs to focus
+    const calmness = clamp(0.5 + 0.6 * this.cur.v - 0.5 * Math.max(0, this.cur.a), 0, 1);
+    if (ahead && ahead.state === "ahead" && Math.hypot(ahead.x - P.x, ahead.z - P.z) < 30 && calmness > 0.55) {
+      ahead.state = "dodged"; this.calmDodges++;
+    }
+    for (let i = this.hazards.length - 1; i >= 0; i--) {
+      const h = this.hazards[i], d = Math.hypot(h.x - P.x, h.z - P.z);
+      if (h.state === "ahead" && d < 7.5) {                  // too late: the hull scrapes the rocks
+        h.state = "hit"; this.hits++; this.slowT = 2.2;
+        this.onInteract?.("hit", { x: h.x, z: h.z, t: this.time, placed: this.hits });
+      }
+      const behind = (h.x - P.x) * Math.cos(this.heading) + (h.z - P.z) * Math.sin(this.heading) < -10;
+      if ((h.state !== "ahead" && behind && d > 30) || d > 160 || !play) {
+        this.scene.remove(h.g); this.hazards.splice(i, 1);
+      }
+    }
+    this.aim = null;
+    this.ring.visible = !!ahead;
+    if (ahead) {
+      this.ring.position.set(ahead.x, this.terrain.waterY + 0.3, ahead.z);
+      this.ring.rotation.set(-Math.PI / 2, 0, 0);
+      const s = 5 + 0.4 * Math.sin(this.time * 4 * motion);
+      this.ring.scale.set(s, s, s);
+      (this.ring.material as THREE.MeshBasicMaterial).color.set("#ffd27a");
+    }
+    this.hazardNow = ahead;
+    // the lantern: relaxing sends the kindled flame across to the monument's beacon
+    if (cmd === "relax" && edge && play && this.carried && !this.flight && !this.stage) {
+      this.flight = { from: this.orb.position.clone(), L: this.carried, t: 0 };
+      this.carried = null;
+    }
+    if (this.flight) {
+      const f = this.flight, to = this.beaconAt(f.L);
+      f.t += dt / 1.6;
+      const k = Math.min(1, f.t), e = k * k * (3 - 2 * k);
+      this.spark.visible = true;
+      this.spark.position.lerpVectors(f.from, to, e);
+      this.spark.position.y += Math.sin(Math.PI * k) * 14;
+      if (k >= 1) {
+        this.spark.visible = false; this.flight = null;
+        if (!this.lit.has(f.L.key)) this.lightBeacon(f.L);
+        this.onInteract?.("place", { x: f.L.x, z: f.L.z, t: this.time, placed: this.lit.size });
+      }
+    }
+    // regulation: an unpleasant realm is a stage the decoder can't leave; sustained calm fills the meter
+    const neg = this.realmName === "stress" || this.realmName === "anxiety" || this.realmName === "anger" || this.realmName === "low_mood";
+    if (this.stage && (!play || !this.gameOn)) this.endStage(false);
+    // a stage starts once the realm is in full and the decoded state still agrees for 2 s (not on a passing blip)
+    const agrees = neg && this.realmW >= 0.99 && (this.realmHeld || (this.statesLive ? this.brainState === this.realmName
+      : realmFromVA(this.cur.v, this.cur.a) === this.realmName));
+    this.stageArm = agrees && play && !this.stage ? this.stageArm + dt : 0;
+    if (!this.stage && play && neg && this.realmName && this.stageArm >= 2) {
+      const list = MYTHS[this.realmName], M = this.myth && list.includes(this.myth) ? this.myth : list[0];
+      this.stage = { realm: this.realmName, title: M.title, culture: M.culture, ref: M.ref, start: this.time, phase: "storm",
+        gate: null, gx: 0, gz: 0, gateAt: 0, breathe: false, breathed: false };
+      this.regFrom = this.realmName; this.calmMeter = 0;
+      this.onInteract?.("stage", { x: P.x, z: P.z, t: this.time, placed: this.stages.length });
+    }
+    const S = this.stage;
+    if (S && S.phase === "storm") {
+      // calm evidence: the personal-state model's P(calm) when one is decoding, else the affect estimate
+      const calmness = this.statesLive && this.calmP !== null ? this.calmP : clamp(0.5 + 0.6 * this.cur.v - 0.5 * Math.max(0, this.cur.a), 0, 1);
+      this.calmMeter = clamp(this.calmMeter + dt * 0.09 * (calmness - this.calmBar), 0, 1);
+      if (cmd === "relax" && edge && this.relaxCool === 0) {   // relaxing (alpha up) helps at once
+        this.calmMeter = Math.min(1, this.calmMeter + 0.12); this.relaxCool = 3;
+        this.onInteract?.("calm", { x: P.x, z: P.z, t: this.time, placed: Math.round(this.calmMeter * 100) });
+      }
+      if (!S.breathe && this.time - S.start > 25 && this.calmMeter < 0.6) { S.breathe = true; S.breathed = true; }
+      if (this.calmMeter >= 1) this.openGate(S);
+    } else if (S && S.phase === "gate") {
+      this.calmMeter = 1;
+      const d = Math.hypot(S.gx - P.x, S.gz - P.z);
+      if (S.gate) S.gate.children[2].rotation.y += dt * 0.6;
+      if (d < 11 || this.time - S.gateAt > 45) this.endStage(true);
+    } else if (cmd === "relax" && edge && play && !this.carried && !this.flight && this.helmLive) {   // shorten sail
+      this.sailK = 0.45; this.sailUntil = this.time + 6;
+      this.onInteract?.("sail", { x: P.x, z: P.z, t: this.time, placed: 0 });
+    }
+    // lit beacons pulse gently
+    for (const b of this.beacons2.values()) {
+      (b.material as THREE.SpriteMaterial).opacity = 0.75 + 0.15 * Math.sin(this.time * 1.7 * motion + b.position.x);
+      b.visible = Math.hypot(b.position.x - P.x, b.position.z - P.z) < 420;
+    }
+  }
+  private hazardNow: { x: number; z: number } | null = null;
+
+  /** The stage's way out: a pair of stone pillars and a column of light in open water ahead. */
+  private openGate(S: Stage) {
+    const T = this.terrain, P = this.pos;
+    const open = (x: number, z: number) => { for (let q = 0; q < 8; q++) if (T.height(x + Math.cos(q * 0.785) * 10, z + Math.sin(q * 0.785) * 10) > T.waterY - 1.6) return false; return true; };
+    let gx = 0, gz = 0, ok = false;
+    for (const dd of [70, 55, 90, 40]) for (const da of [0, 0.3, -0.3, 0.6, -0.6, 1, -1]) {
+      if (ok) break;
+      gx = P.x + Math.cos(this.heading + da) * dd; gz = P.z + Math.sin(this.heading + da) * dd; ok = open(gx, gz);
+    }
+    S.phase = "gate"; S.gateAt = this.time; S.breathe = false;
+    if (!ok) { this.endStage(true); return; }
+    if (!this.gateMats.length) this.gateMats = [
+      new THREE.MeshLambertMaterial({ color: 0xcfc6b4 }),
+      new THREE.MeshBasicMaterial({ color: 0xffd58a, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+    ];
+    const [stone, light] = this.gateMats, g = new THREE.Group(), y = T.waterY;
+    const a = Math.atan2(gz - P.z, gx - P.x);
+    for (const sw of [-1, 1]) {
+      const p = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.2, 16, 10), stone);
+      p.position.set(-Math.sin(a) * sw * 7, y + 6, Math.cos(a) * sw * 7);
+      g.add(p);
+    }
+    const beam = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 70, 20, 1, true), light);
+    beam.position.y = y + 30;
+    g.add(beam);
+    const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, 17), stone);
+    lintel.position.y = y + 14.6; lintel.rotation.y = -a;   // its long (z) axis spans the two pillars
+    g.add(lintel);
+    g.position.set(gx, 0, gz);
+    this.scene.add(g);
+    S.gate = g; S.gx = gx; S.gz = gz;
+    this.showToast("The way is open", this.stages.length + 1, S.title, "Sail through the gate");
+  }
+
+  /** Leave the stage: sailed through the gate (cleared) or abandoned (a study protocol started, a new world). */
+  private endStage(cleared: boolean) {
+    const S = this.stage;
+    if (!S) return;
+    if (S.gate) { this.scene.remove(S.gate); S.gate.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); }); }
+    this.stage = null; this.regFrom = null;
+    if (!cleared) { this.calmMeter = 0; return; }
+    const P = this.pos, secs = Math.round(this.time - S.start);
+    this.stages.push({ realm: S.realm, title: S.title, culture: S.culture, seconds: secs, breath: S.breathed, level: this.calmLevel, t: this.time });
+    if (secs < 40 && !S.breathed) this.calmBar = Math.min(0.55, this.calmBar + 0.05);
+    else if (secs > 90 || S.breathed) this.calmBar = Math.max(0.25, this.calmBar - 0.05);
+    this.recoveries.push({ realm: S.realm, seconds: secs, t: this.time });
+    this.calmMeter = 0;
+    const near = this.terrain.landmarksNear(P.x, P.z, 160).filter(L => !this.lit.has(L.key))
+      .sort((a, b) => Math.hypot(a.x - P.x, a.z - P.z) - Math.hypot(b.x - P.x, b.z - P.z))[0];
+    if (near) this.lightBeacon(near, false);
+    this.showToast(`${S.title} cleared`, this.stages.length, `Stage ${this.stages.length} cleared`, `Regulated in ${secs} s`);
+    this.onInteract?.("cleared", { x: P.x, z: P.z, t: this.time, placed: secs });
+    if (!this.realmHeld) {   // a calm haven follows, whatever the decoder says for the next 12 s
+      const list = MYTHS.calm;
+      this.realmName = "calm"; this.myth = list[Math.floor(Math.random() * list.length)];
+      this.realmPending = "calm"; this.realmPendingFor = 0; this.havenUntil = this.time + 12;
+      this.chapters.push({ realm: "calm", title: this.myth.title, t: this.time });
+      this.onChapter?.("calm", this.myth.title, this.myth.line);
+    }
+  }
+
+  private lightBeacon(L: Landmark, toast = true) {
+    this.lit.add(L.key);
+    const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dotTex, color: new THREE.Color("#ffb347"), transparent: true, opacity: 0.85, depthWrite: false, blending: THREE.AdditiveBlending }));
+    sp.position.copy(this.beaconAt(L));
+    sp.scale.set(16, 16, 1);
+    this.scene.add(sp);
+    this.beacons2.set(L.key, sp);
+    if (toast) this.showToast(L.name, this.lit.size, "Beacon lit", `${this.lit.size} burning`);
+  }
+
+  /** Put out every beacon (a new session or a new world). */
+  clearProps() {
+    for (const b of this.beacons2.values()) { this.scene.remove(b); b.material.dispose(); }
+    this.beacons2.clear(); this.lit.clear();
+    this.carried = null; this.aim = null;
+    for (const h of this.hazards) this.scene.remove(h.g);
+    this.hazards = []; this.dodges = 0; this.hits = 0; this.recoveries = []; this.regFrom = null; this.calmMeter = 0;
+    if (this.stage) this.endStage(false);
+    this.stages = []; this.havenUntil = 0; this.calmBar = 0.35; this.flight = null; this.helmUntil = 0; this.sailUntil = 0;
+    if (this.spark) this.spark.visible = false;
+  }
+
+  // ---------------------------------------------------------------- realms: the six states retell the voyage
+  private updateRealm(dt: number) {
+    if (this.realmHeld) return;
+    if (this.stage || this.time < this.havenUntil) {   // a stage holds until it is cleared; the haven holds 12 s
+      this.realmPending = this.realmName; this.realmPendingFor = 0;
+      if (this.realmName) this.realmW = Math.min(1, this.realmW + dt * 0.25);
+      return;
+    }
+    const want = (this.statesLive ? (this.brainState && REALMS[this.brainState as RealmName] ? this.brainState : this.realmPending)
+      : realmFromVA(this.cur.v, this.cur.a)) as RealmName | null;
+    if (want !== this.realmPending) { this.realmPending = want; this.realmPendingFor = 0; }
+    this.realmPendingFor += dt;
+    if (this.realmPendingFor > 3 && want !== this.realmName) {          // a state must hold 3 s to change the chapter
+      if (this.realmW > 0.02 && this.realmName) this.realmW = Math.max(0, this.realmW - dt * 0.35);
+      else {
+        this.realmName = want;
+        const list = want ? MYTHS[want] : [];
+        this.myth = want ? list[Math.floor(Math.random() * list.length)] : null;   // a new sea each time
+        if (want && this.myth) {
+          const R = this.myth;
+          this.chapters.push({ realm: want, title: R.title, t: this.time });
+          this.showToast(R.title, this.chapters.length, `${REALM_LABEL[want]} · chapter ${this.chapters.length}`, R.ref);
+          this.onChapter?.(want, R.title, R.line);
+        }
+      }
+    } else if (this.realmName) this.realmW = Math.min(1, this.realmW + dt * 0.25);   // slow fade: no flashes
+  }
+  /** Open sea: while the resting baseline is recorded the ship sails an empty ocean; when it ends, the world
+   * grown from that baseline rises out of the sea. */
+  setOpenSea(on: boolean) { this.openSea = on; }
+  private openSea = false;
+  get landRisen(): boolean { return (this.U.uEmerge.value as number) >= 1; }
+
+  /** Hold a realm and one of its myths regardless of the decoder (demos, tests, filming); null releases it. */
+  holdRealm(name: RealmName | null, myth = 0) {
+    this.realmHeld = !!name;
+    if (!name) return;
+    const list = MYTHS[name];
+    this.realmName = name; this.myth = list[((myth % list.length) + list.length) % list.length]; this.realmW = 1;
+  }
+  private realmHeld = false;
+
+  /** The realm (one of the six states) the voyage is in now, and how fully. */
+  get realm(): { name: RealmName | null; title: string; line: string; weight: number } {
+    const R = this.realmName ? (this.myth ?? REALMS[this.realmName]) : null;
+    return { name: this.realmName, title: R?.title ?? "The open sea", line: R?.line ?? "", weight: this.realmW };
+  }
+  get chapterLog(): { realm: RealmName; title: string; t: number }[] { return this.chapters.slice(); }
+
+  // ---------------------------------------------------------------- chart (minimap)
+  private drawMap() {
+    const c = this.mapCanvas, g = c?.getContext("2d");
+    if (!c || !g || !this.terrain) return;
+    const T = this.terrain, P = this.pos, S = MAP_SPAN, W = c.width;
+    // re-chart the land around the ship a few rows at a time (one full chart in one frame would stutter)
+    if (!this.mapJob && (!this.mapLand || Math.hypot(P.x - this.mapCx, P.z - this.mapCz) > S * 0.22)) {
+      const N = 72;
+      this.mapJob = { cx: Math.round(P.x / 24) * 24, cz: Math.round(P.z / 24) * 24, row: 0, img: new ImageData(N, N) };
+    }
+    const job = this.mapJob;
+    if (job) {
+      const N = 72, sea = new THREE.Color(this.specV.palette.water), land = new THREE.Color(this.specV.palette.high), sand = new THREE.Color("#e6d6a4"), col = new THREE.Color();
+      for (const end = Math.min(N, job.row + (this.mapLand ? 6 : N)); job.row < end; job.row++) {
+        const j = job.row;
+        for (let i = 0; i < N; i++) {
+          const x = job.cx + (i / N - 0.5) * S * 1.5, z = job.cz + (j / N - 0.5) * S * 1.5;
+          const hgt = T.height(x, z), k = (j * N + i) * 4;
+          if (hgt <= T.waterY + 0.02) col.copy(sea).multiplyScalar(0.75 + 0.25 * clamp(1 + hgt / 8, 0, 1));
+          else if (hgt < 1.2) col.copy(sand);
+          else col.copy(land).multiplyScalar(0.8 + 0.5 * clamp(hgt / Math.max(2, this.specV.terrain.height), 0, 1));
+          job.img.data[k] = col.r * 255; job.img.data[k + 1] = col.g * 255; job.img.data[k + 2] = col.b * 255; job.img.data[k + 3] = 255;
+        }
+      }
+      if (job.row >= N) {
+        const off = this.mapLand ?? document.createElement("canvas");
+        off.width = off.height = N;
+        off.getContext("2d")!.putImageData(job.img, 0, 0);
+        this.mapLand = off; this.mapCx = job.cx; this.mapCz = job.cz; this.mapJob = null;
+      }
+    }
+    if (!this.mapLand) return;
+    const px = (x: number) => W / 2 + (x - P.x) / S * W, pz = (z: number) => W / 2 + (z - P.z) / S * W;
+    g.save();
+    g.clearRect(0, 0, W, W);
+    g.beginPath(); g.arc(W / 2, W / 2, W / 2 - 2, 0, Math.PI * 2); g.clip();
+    g.imageSmoothingEnabled = true;
+    const span = S * 1.5;
+    g.drawImage(this.mapLand, px(this.mapCx - span / 2), pz(this.mapCz - span / 2), span / S * W, span / S * W);
+    // course to the next landmark
+    const goal = this.goal;
+    if (goal) {
+      g.setLineDash([4, 4]); g.strokeStyle = "rgba(255,255,255,0.9)"; g.lineWidth = 1.5;
+      g.beginPath(); g.moveTo(W / 2, W / 2); g.lineTo(px(goal.x), pz(goal.z)); g.stroke(); g.setLineDash([]);
+    }
+    for (const L of T.landmarksNear(P.x, P.z, S * 0.75)) {
+      const x = px(L.x), z = pz(L.z), on = this.lit.has(L.key), seen = this.found.has(L.key);
+      g.beginPath(); g.arc(x, z, on ? 5 : 4, 0, Math.PI * 2);
+      g.fillStyle = on ? "#ffb347" : seen ? "#ffffff" : "rgba(255,255,255,0.45)";
+      g.fill(); g.lineWidth = 1.5; g.strokeStyle = "#1b2430"; g.stroke();
+      if (goal && L.key === goal.key) { g.beginPath(); g.arc(x, z, 8, 0, Math.PI * 2); g.strokeStyle = "#ffffff"; g.stroke(); }
+    }
+    // the ship (or explorer): an arrow along the heading
+    g.translate(W / 2, W / 2); g.rotate(this.heading);
+    g.beginPath(); g.moveTo(9, 0); g.lineTo(-6, -5); g.lineTo(-3, 0); g.lineTo(-6, 5); g.closePath();
+    g.fillStyle = "#ffd58a"; g.fill(); g.strokeStyle = "#1b2430"; g.lineWidth = 1.5; g.stroke();
+    g.restore();
+    g.beginPath(); g.arc(W / 2, W / 2, W / 2 - 2, 0, Math.PI * 2); g.lineWidth = 3; g.strokeStyle = "rgba(255,255,255,0.85)"; g.stroke();
+    g.fillStyle = "#ffffff"; g.font = "600 11px system-ui, sans-serif"; g.textAlign = "center"; g.fillText("N", W / 2, 13);
+  }
+
+  pushStrata(v: number, a: number) {
+    if (!this.ok) return;
+    const i = this.beaconCount % this.beaconMax;
+    // the wake of the voyage: small floating lights, coloured by mood, larger when energy was higher
+    const k = 0.45 + 0.6 * (clamp(a, -1, 1) + 1) / 2;
+    const gy = this.terrain.surface(this.pos.x, this.pos.z);
+    this.dummy.position.set(this.pos.x, gy + 0.06, this.pos.z);
+    this.dummy.scale.set(k, 0.3 * k, k);   // a flat glowing disc riding the water
+    this.dummy.updateMatrix();
+    this.beacons.setMatrixAt(i, this.dummy.matrix);
+    this.beacons.setColorAt(i, paletteAt(v, a)[4]);
+    this.beaconCount++;
+    this.beacons.count = Math.min(this.beaconCount, this.beaconMax);
+    this.beacons.instanceMatrix.needsUpdate = true;
+    if (this.beacons.instanceColor) this.beacons.instanceColor.needsUpdate = true;
+  }
+  clearStrata() { this.beaconCount = 0; if (this.beacons) this.beacons.count = 0; }
+
+  // ---------------------------------------------------------------- arm scene
+  private buildArmScene() {
+    const sc = this.armScene;
+    sc.background = new THREE.Color("#d9dee2");
+    sc.fog = new THREE.Fog("#d9dee2", 120, 320);
+    sc.add(new THREE.HemisphereLight(0xffffff, 0x8a8f94, 1.1));
+    const sun = new THREE.DirectionalLight(0xffffff, 1.3);
+    sun.position.set(60, 120, 40);
+    sc.add(sun);
+    const grid = new THREE.GridHelper(400, 80, 0xa9b0b6, 0xc3c9ce);
+    sc.add(grid);
+    this.moodDisc = new THREE.Mesh(new THREE.CircleGeometry(34, 64), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.35 }));
+    this.moodDisc.rotation.x = -Math.PI / 2;
+    this.moodDisc.position.y = 0.02;
+    sc.add(this.moodDisc);
+    const pedestal = new THREE.Mesh(new THREE.CylinderGeometry(20, 22, PEDESTAL, 64), new THREE.MeshStandardMaterial({ color: 0xeceeea, roughness: 0.9 }));
+    pedestal.position.y = PEDESTAL / 2;
+    sc.add(pedestal);
+    this.paper = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshStandardMaterial({ color: 0xf7f6f1, roughness: 1, side: THREE.DoubleSide }));
+    this.paper.rotation.x = -Math.PI / 2;
+    this.paper.visible = false;
+    sc.add(this.paper);
+    this.trailGeom.setAttribute("position", new THREE.BufferAttribute(new Float32Array(6000 * 3), 3));
+    this.trailGeom.setDrawRange(0, 0);
+    this.trailLine = new THREE.Line(this.trailGeom, new THREE.LineBasicMaterial({ color: 0x1f2a36 }));
+    this.trailLine.frustumCulled = false;
+    sc.add(this.trailLine);
+    this.pen = new THREE.Mesh(new THREE.CylinderGeometry(4 * S, 4 * S, 1, 12), new THREE.MeshStandardMaterial({ color: 0x2f5d8a, roughness: 0.5 }));
+    this.pen.visible = false;
+    sc.add(this.pen);
+    this.buildArm();
+    this.targetMarker = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 12), new THREE.MeshBasicMaterial({ color: 0x2f5d8a, transparent: true, opacity: 0.6 }));
+    sc.add(this.targetMarker);
+    this.armCamera.position.set(42, 30, 42);
+    this.armControls.target.set(0, 16, 0);
+    this.armControls.update();
+  }
+
+  private buildArm() {
+    const shell = new THREE.MeshStandardMaterial({ color: 0xf1f2ef, roughness: 0.45, metalness: 0.05 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x2b2f33, roughness: 0.6, metalness: 0.2 });
+    const base = new THREE.Mesh(new THREE.CylinderGeometry(70 * S, 78 * S, 40 * S, 48), dark);
+    base.position.y = 20 * S;
+    const turret = new THREE.Group();
+    const column = new THREE.Mesh(new THREE.BoxGeometry(60 * S, (SHOULDER_MM - 40) * S, 70 * S), shell);
+    column.position.y = 40 * S + (SHOULDER_MM - 40) * S / 2;
+    const shoulder = new THREE.Mesh(new THREE.CylinderGeometry(24 * S, 24 * S, 80 * S, 32), dark);
+    shoulder.rotation.x = Math.PI / 2;
+    shoulder.position.y = SHOULDER_MM * S;
+    turret.add(column, shoulder);
+    const upper = new THREE.Mesh(new THREE.BoxGeometry(34 * S, 34 * S, 1), shell);
+    const fore = new THREE.Mesh(new THREE.BoxGeometry(26 * S, 26 * S, 1), shell);
+    const elbow = new THREE.Mesh(new THREE.CylinderGeometry(20 * S, 20 * S, 60 * S, 28), dark);
+    const jawA = new THREE.Mesh(new THREE.BoxGeometry(8 * S, 40 * S, 14 * S), dark);
+    const jawB = jawA.clone();
+    this.arm.add(base, turret, upper, fore, elbow, jawA, jawB);
+    this.arm.position.y = PEDESTAL;
+    this.parts = { turret, upper, fore, elbow, jawA, jawB };
+    this.armScene.add(this.arm);
+  }
+
+  /** Arm frame (mm, x fwd / y left / z up from the shoulder plane) -> world. */
+  armToWorld(x: number, y: number, z: number): THREE.Vector3 {
+    return new THREE.Vector3(x * S, PEDESTAL + (SHOULDER_MM + z) * S, -y * S);
+  }
+
+  private poseArm(p: Pose) {
+    const j = inverse(p.x, p.y, p.z) ?? { b: 0, s: 0, e: Math.PI / 2 };
+    const { turret, upper, fore, elbow, jawA, jawB } = this.parts;
+    turret.rotation.y = j.b;
+    const sh = this.armToWorld(0, 0, 0);
+    const a1 = Math.PI / 2 - (j.s + T2);
+    const r1 = L2 * Math.cos(a1), z1 = L2 * Math.sin(a1);
+    const el = this.armToWorld(r1 * Math.cos(j.b), r1 * Math.sin(j.b), z1);
+    const ee = forward(j);
+    const end = this.armToWorld(ee.x, ee.y, ee.z);
+    const place = (m: THREE.Object3D, a: THREE.Vector3, b: THREE.Vector3) => {
+      const local = (v: THREE.Vector3) => v.clone().sub(this.arm.position);
+      const la = local(a), lb = local(b);
+      m.position.copy(la).add(lb).multiplyScalar(0.5);
+      m.scale.z = la.distanceTo(lb);
+      m.lookAt(b);
+    };
+    place(upper, sh, el);
+    place(fore, el, end);
+    elbow.position.copy(el.clone().sub(this.arm.position));
+    elbow.rotation.order = "YXZ";
+    elbow.rotation.set(Math.PI / 2, j.b, 0);
+    const open = clamp((Math.PI - p.t) / (Math.PI - 1.08), 0, 1);
+    const side = new THREE.Vector3(-Math.sin(j.b), 0, -Math.cos(j.b)).multiplyScalar((6 + 26 * open) * S);
+    const tip = end.clone().sub(this.arm.position).add(new THREE.Vector3(0, -14 * S, 0));
+    jawA.position.copy(tip).add(side);
+    jawB.position.copy(tip).sub(side);
+    jawA.rotation.y = jawB.rotation.y = j.b;
+  }
+
+  /** The paper lies on the table (the arm's base plate, z = -SHOULDER_MM); the pen hangs from the gripper
+   * with its tip at the table when the end effector is at penZ. */
+  setDrawing(show: boolean, d: { cx: number; cy: number; size: number; penZ: number }, trail: { x: number; y: number; z: number }[]) {
+    if (!this.ok) return;
+    this.paper.visible = show;
+    this.pen.visible = show;
+    this.penLenMm = Math.max(10, d.penZ + SHOULDER_MM);
+    if (show) {
+      this.paper.position.copy(this.armToWorld(d.cx, d.cy, -SHOULDER_MM + 0.6));
+      this.paper.scale.set((d.size + 20) * S, (d.size + 20) * S, 1);
+    }
+    const arr = this.trailGeom.attributes.position.array as Float32Array;
+    const n = Math.min(trail.length, 6000);
+    for (let i = 0; i < n; i++) {
+      const w = this.armToWorld(trail[trail.length - n + i].x, trail[trail.length - n + i].y, -SHOULDER_MM + 1.2);
+      arr[i * 3] = w.x; arr[i * 3 + 1] = w.y; arr[i * 3 + 2] = w.z;
+    }
+    this.trailGeom.setDrawRange(0, show ? n : 0);
+    this.trailGeom.attributes.position.needsUpdate = true;
+  }
+
+  private updateArm() {
+    this.poseArm(this.armPose);
+    if (this.pen.visible) {
+      const tip = this.armToWorld(this.armPose.x, this.armPose.y, this.armPose.z - this.penLenMm);
+      const top = this.armToWorld(this.armPose.x, this.armPose.y, this.armPose.z);
+      this.pen.position.copy(tip).add(top).multiplyScalar(0.5);
+      this.pen.scale.y = this.penLenMm * S;
+    }
+    if (this.armTarget) {
+      this.targetMarker.visible = true;
+      this.targetMarker.position.copy(this.armToWorld(this.armTarget.x, this.armTarget.y, this.armTarget.z));
+    } else this.targetMarker.visible = false;
+    (this.moodDisc.material as THREE.MeshBasicMaterial).color.copy(paletteAt(this.cur.v, this.cur.a)[4]);
+    this.armControls.update();
+  }
+
+  // ---------------------------------------------------------------- shared
+  attach(host: HTMLElement) {
+    if (!this.ok || this.host === host) return;
+    this.ro?.disconnect();
+    this.host = host;
+    host.appendChild(this.renderer.domElement);
+    if (!this.toast) {
+      const t = document.createElement("div");
+      t.className = "world-toast";
+      t.setAttribute("role", "status");
+      t.setAttribute("aria-live", "polite");
+      t.style.cssText = "position:absolute;left:50%;top:12px;transform:translate(-50%,-8px);opacity:0;transition:opacity .6s,transform .6s;" +
+        "pointer-events:none;background:rgba(12,16,24,.82);color:#fff;padding:10px 18px;border-radius:12px;text-align:center;" +
+        "border:1px solid rgba(255,213,138,.45);box-shadow:0 6px 24px rgba(0,0,0,.35);z-index:3;max-width:80%";
+      this.toast = t;
+    }
+    if (!this.mapCanvas) {
+      const m = document.createElement("canvas");
+      m.width = m.height = 300;
+      m.className = "world-map";
+      m.setAttribute("role", "img");
+      m.setAttribute("aria-label", "Chart: the ship, nearby landmarks (gold when their beacon is lit) and the course to the next one");
+      m.style.cssText = "position:absolute;right:12px;top:52px;width:96px;height:96px;border-radius:50%;z-index:2;pointer-events:none;box-shadow:0 6px 20px rgba(0,0,0,.35)";
+      this.mapCanvas = m;
+    }
+    if (getComputedStyle(host).position === "static") host.style.position = "relative";
+    host.appendChild(this.toast);
+    host.appendChild(this.mapCanvas);
+    this.ro = new ResizeObserver(() => this.resize());
+    this.ro.observe(host);
+    this.resize();
+  }
+
+  private resize() {
+    if (!this.host || this.inVR) return;
+    const w = Math.max(1, this.host.clientWidth), h = Math.max(1, this.host.clientHeight);
+    this.renderer.setSize(w, h, false);
+    for (const c of [this.camera, this.armCamera]) { c.aspect = w / h; c.updateProjectionMatrix(); }
+  }
+
+  /** Arm view shows the arm scene; every other view shows the inner world. */
+  focusArm(on: boolean) {
+    if (!this.ok) return;
+    this.mode = on ? "arm" : "world";
+    this.controls.enabled = !on;
+    this.armControls.enabled = on;
+    this.keys.clear();
+  }
+
+  /** Put the camera back behind the explorer. */
+  resumeAutoRotate() {
+    if (!this.ok) return;
+    this.autoRotate = true;
+    this.lastInteract = -1e9;
+    if (this.mode === "world") {
+      this.camera.position.set(this.pos.x - Math.cos(this.heading) * 24, this.pos.y + 14, this.pos.z - Math.sin(this.heading) * 24);
+      this.controls.target.copy(this.pos);
+      this.controls.update();
+    } else {
+      this.armCamera.position.set(42, 30, 42);
+      this.armControls.target.set(0, 16, 0);
+      this.armControls.update();
+    }
+  }
+
+  private frame(t: number) {
+    const dt = Math.max(0, Math.min(0.25, (t - this.last) / 1000));
+    this.last = t;
+    const motion = this.reducedMotion ? 0.3 : 1;
+    this.time += dt * motion;
+    // smoothing + slew limit: brightness can never flash (see safety.ts, WCAG 2.3.1)
+    this.cur.v = slewToward(this.cur.v, this.target.v, dt);
+    this.cur.a = slewToward(this.cur.a, this.target.a, dt);
+    const vr = this.inVR;
+    if (!vr && (!this.host || this.host.clientWidth === 0 || document.hidden)) return;   // view not on screen
+    if (this.paused && t - this.lastRender < 1000) return;   // ~1 fps while hidden behind a card
+    if (this.mode === "world") {
+      this.updateWorld(dt, motion);
+      this.streamChunks(this.chunks.size < 9 ? 40 : 6);
+      this.placeArrived();
+    } else this.updateArm();
+    if (!this.paused && !vr) this.adapt(dt);   // the headset sets its own resolution
+    this.lastRender = t;
+    if (this.mode === "world") this.renderer.render(this.scene, this.camera);
+    else this.renderer.render(this.armScene, this.armCamera);
+  }
+
+  private adapt(dt: number) {
+    this.frameEma += (dt - this.frameEma) * 0.1;
+    // aim for a steady 60 fps (below ~50 a moving camera looks choppy): lower the resolution quickly when slow, draw
+    // less world if that is not enough, raise slowly
+    if (this.frameEma > 1 / 50) { this.slowFor += dt; this.fastFor = 0; }
+    else if (this.frameEma < 1 / 58) { this.fastFor += dt; this.slowFor = 0; }
+    else { this.slowFor = 0; this.fastFor = 0; }
+    let next = this.pr;
+    if (this.slowFor > 1.5 && this.pr <= 0.6 && this.radius > 2) { this.radius = 2; this.slowFor = 0; }
+    else if (this.slowFor > 3 && this.pr <= 0.6 && this.radius <= 2 && this.pr > 0.45) next = 0.45;   // last resort
+    if (this.slowFor > 0.8 && this.pr > 0.6) next = Math.max(0.6, this.pr * 0.8);   // below 0.6 the world turns to mush
+    else if (this.fastFor > 4 && this.pr < this.maxPR) next = Math.min(this.maxPR, this.pr / 0.85);
+    if (next !== this.pr) {
+      this.pr = next;
+      this.slowFor = 0; this.fastFor = 0;
+      this.renderer.setPixelRatio(this.pr);
+      this.resize();
+    }
+  }
+
+  get renderScale(): number { return this.pr; }
+}

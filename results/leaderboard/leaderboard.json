@@ -1,0 +1,201 @@
+{
+ "gameemo": {
+  "n_windows": 16456,
+  "n_recordings": 112,
+  "n_people": 28,
+  "n_classes": 4,
+  "chance": 0.25,
+  "results": {
+   "forest": {
+    "random": 0.8615652810863246,
+    "random_permuted": 0.3830872662406714,
+    "random_permuted_all": [
+     0.4162425396520806,
+     0.3242546622227074,
+     0.4087645968472262
+    ],
+    "random_face": 0.8460618920673993,
+    "temporal": 0.5542130183292601,
+    "subject": 0.8829927813141812,
+    "subject_face": 0.8358902604879045,
+    "subject_brain": 0.7543753576760267
+   },
+   "logreg": {
+    "random": 0.5154552391150911,
+    "random_permuted": 0.3709675853257463,
+    "random_permuted_all": [
+     0.37948688607125136,
+     0.35892500575454134,
+     0.3744908641514462
+    ],
+    "random_face": 0.5075567164560915,
+    "temporal": 0.4711814757732118,
+    "subject": 0.43255705051283727,
+    "subject_face": 0.4247621137726864,
+    "subject_brain": 0.35051012346027355
+   }
+  },
+  "record_id": {
+   "accuracy": 0.23225571220223626,
+   "chance": 0.008928571428571428
+  }
+ },
+ "stress": {
+  "n_windows": 2526,
+  "n_recordings": 34,
+  "n_people": 17,
+  "n_classes": 2,
+  "chance": 0.5,
+  "results": {
+   "forest": {
+    "random": 0.755909497613998,
+    "random_permuted": 0.7465857844697953,
+    "random_permuted_all": [
+     0.7654183009777926,
+     0.7241505154783503,
+     0.7501885369532428
+    ],
+    "random_face": 0.7565217391304347,
+    "temporal": 0.6693208568738229,
+    "subject": 0.5808365919936374,
+    "subject_face": 0.6001988335100742,
+    "subject_brain": 0.5555573966065748
+   },
+   "logreg": {
+    "random": 0.6444616582714741,
+    "random_permuted": 0.5666782760618801,
+    "random_permuted_all": [
+     0.5328234661034505,
+     0.5994603297204849,
+     0.567751032361705
+    ],
+    "random_face": 0.6660176961823966,
+    "temporal": 0.5768773540489642,
+    "subject": 0.5262369101272535,
+    "subject_face": 0.6226429944326617,
+    "subject_brain": 0.5579301431601272
+   }
+  },
+  "record_id": {
+   "accuracy": 0.5091053048297703,
+   "chance": 0.029411764705882353
+  }
+ },
+ "depression": {
+  "n_windows": 4650,
+  "n_recordings": 31,
+  "n_people": 31,
+  "n_classes": 2,
+  "chance": 0.5,
+  "results": {
+   "forest": {
+    "random": 0.8250427350427351,
+    "random_permuted": 0.8285925925925927,
+    "random_permuted_all": [
+     0.8199722222222222,
+     0.8358749999999999,
+     0.8299305555555556
+    ],
+    "random_face": 0.5965811965811966,
+    "temporal": 0.7981017690320016,
+    "subject": 0.5530484330484331,
+    "subject_face": 0.5021652421652422
+   },
+   "logreg": {
+    "random": 0.6474501424501424,
+    "random_permuted": 0.6980879629629629,
+    "random_permuted_all": [
+     0.6964027777777778,
+     0.7435,
+     0.6543611111111112
+    ],
+    "random_face": 0.5302991452991453,
+    "temporal": 0.6506658715961042,
+    "subject": 0.429002849002849,
+    "subject_face": 0.5056837606837606
+   }
+  },
+  "record_id": {
+   "accuracy": 0.6817204301075269,
+   "chance": 0.03225806451612903
+  }
+ },
+ "anxiety": {
+  "n_windows": 5700,
+  "n_recordings": 38,
+  "n_people": 38,
+  "n_classes": 2,
+  "chance": 0.5,
+  "results": {
+   "forest": {
+    "random": 0.8217198067632849,
+    "random_permuted": 0.8123391812865496,
+    "random_permuted_all": [
+     0.822280701754386,
+     0.8184210526315789,
+     0.7963157894736842
+    ],
+    "random_face": 0.5846763285024155,
+    "temporal": 0.7907313784967982,
+    "subject": 0.49252173913043473,
+    "subject_face": 0.46510144927536234
+   },
+   "logreg": {
+    "random": 0.6994202898550725,
+    "random_permuted": 0.6444444444444445,
+    "random_permuted_all": [
+     0.637719298245614,
+     0.6584210526315789,
+     0.6371929824561404
+    ],
+    "random_face": 0.5200096618357488,
+    "temporal": 0.6794405123019885,
+    "subject": 0.5247632850241546,
+    "subject_face": 0.5053236714975845
+   }
+  },
+  "record_id": {
+   "accuracy": 0.6550877192982456,
+   "chance": 0.02631578947368421
+  }
+ },
+ "sleepiness": {
+  "n_windows": 9294,
+  "n_recordings": 49,
+  "n_people": 49,
+  "n_classes": 2,
+  "chance": 0.5,
+  "results": {
+   "forest": {
+    "random": 0.8398893761991033,
+    "random_permuted": 0.8211570694085432,
+    "random_permuted_all": [
+     0.8479845502394958,
+     0.7802178712822858,
+     0.8352687867038476
+    ],
+    "random_face": 0.5911500025787794,
+    "temporal": 0.7962986696385039,
+    "subject": 0.5401576159289685,
+    "subject_face": 0.4847892857201201
+   },
+   "logreg": {
+    "random": 0.7159161096230945,
+    "random_permuted": 0.6759481785252563,
+    "random_permuted_all": [
+     0.6466351231366818,
+     0.6842267455027655,
+     0.6969826669363218
+    ],
+    "random_face": 0.5233486885448286,
+    "temporal": 0.7025882844605419,
+    "subject": 0.5570067302641113,
+    "subject_face": 0.5021168861507412
+   }
+  },
+  "record_id": {
+   "accuracy": 0.6921669894555628,
+   "chance": 0.02040816326530612
+  }
+ }
+}

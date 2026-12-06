@@ -1,0 +1,22 @@
+# generated / installable
+app/node_modules
+app/dist-test/
+__pycache__/
+*.pyc
+# participant data: never public (IRB consent: recordings stay on one laptop)
+data/sessions/
+models/personal_*.json
+# synthetic (simulated) sessions and the models trained on them: never research data
+data/synthetic*/
+models/synthetic/
+# third-party datasets: re-download with scripts/get_*.py / get_*.sh (licences, 1.7 GB)
+data/external/
+.env
+facecheck/build/
+*.egg-info/
+
+# local Python environment
+.venv/
+
+# feature caches: rebuilt by the research scripts
+*cache.npz

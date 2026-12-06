@@ -1,0 +1,80 @@
+# Emotif Voyage
+
+You stand on the deck of a ship. The sea around you is built from your brain state, two seconds at a time.
+
+Emotif Voyage reads EEG from a consumer headset (Emotiv Insight by default), decodes emotional state with facial muscle removed, and turns it into a procedural, mythic sea you look around in 360°, on screen or in a VR headset. Seas of stress, anxiety, anger or low mood are *stages*: the only way out is to calm down. Focus and relaxation steer the ship and light lanterns. Every stage you clear is logged, so the session becomes a measured record of how fast you regulate.
+
+**Live:** https://rj2020bro.github.io/emotif-voyage/ (no headset needed: a simulated mind sails until you connect one)
+
+## The loop
+```
+EEG ─▶ filter ─▶ face indices (blink, jaw) ─▶ artifact repair ─▶ band features ─▶ brain-only decoder ─▶ state
+                                                                                                        │
+       ┌────────────────────────────────────────────────────────────────────────────────────────────────┘
+       ▼
+ sea, sky, weather, sail ── negative state? ─▶ stage: headwind, gate closed, breathing pace in the swell
+       ▲                                         calm meter fills only while you're calmer than your bar
+       │                                         gate opens ─▶ haven ─▶ logbook: seconds, level, breath guide
+       └── focus / relax ─▶ helm (port · ahead · starboard), full sail, lantern
+```
+
+## What it does
+- **360° from the deck.** You stand on the foredeck at eye height, the bow and rails ahead of you, the sail at your back. Drag to look anywhere; `V` switches to the follow camera. The same rig drives WebXR, so a Quest or Vision Pro sees the identical view.
+- **Regulation stages.** A negative state that holds for 2 s turns the current sea into a stage. Headwind slows the ship to 35 % until a calm meter fills, which only moves while your decoded calm is above a personal bar. The bar adapts (0.25–0.55), so the stage stays hard. A 6-breaths-per-minute pace runs through the swell, the ship's bob and the lantern.
+- **Brain-only control.** A selector sweeps port, ahead and starboard; sustained focus takes the highlighted move. Relaxing shortens sail. Near a dark landmark, focus kindles the lantern and relaxing sends the flame to light it. Control freezes whenever the face is active, so blinking or clenching does nothing.
+- **A ship that reflects you.** Sail colour follows the state, the sail reefs with the calm meter and billows with speed, and a gold band is added for every stage cleared. The hull takes on the build of the sea it enters: Norse prow, Polynesian outrigger, junk battens, Greek oculus, papyrus stern, skin hull.
+- **Twelve traditions, 24 myths.** Greek, Polynesian, Celtic, Norse, Egyptian, Japanese, Chinese, Hindu, Aztec, Mesopotamian, Inuit and Slavic seas, each landmark with a cited source.
+- **Logbook.** Seconds per stage (the learning curve), difficulty level and breathing-guide use, exported as CSV.
+- **Yoked sham control.** Every real session is recorded window by window; a sham session replays one, so it has real pacing, stages and helm moves while the link to the present brain is cut. Traces can be exported and imported (Lab → How the world responds).
+
+## Why the decoder is different
+Consumer headsets sit where blinks and jaw muscle are many times larger than brain signals, and both change with emotion. Emotif measures that facial activity in every window and removes what it explains before decoding. Three findings shape the design (full numbers in `docs/RESULTS.md`):
+
+| Test | Result |
+|---|---|
+| Face-only vs EEG, real Muse data | 0.693 vs 0.689 (chance 0.333): the face alone matches the EEG |
+| Brain-only decoder, 28 new people | face share of the output 52 % → 6–9 %, for 2–5 points of accuracy |
+| **Cross-stimulus test**, GAMEEMO | valence AUC 0.63–0.79 within games → 0.47–0.50 on unseen games (every upper 95 % bound ≤ 0.55), for linear, MLP and tree models |
+| Jaw clench in the closed loop | changes the world in 67 % of windows (standard) → 25 % (brain-only); p = 1.5e-8, 28/28 people |
+
+The cross-stimulus result is why the world adapts to *each person*: a short calibration learns your own calm and stress, is tested on blocks it never saw against label shuffles, and a state drives the world only if it passes.
+
+## Run it
+```bash
+pip install -r requirements.txt
+python -m emotif.server            # http://localhost:8000
+```
+Or open `web/index.html` directly: the simulator, replay and the whole world run with no server.
+
+- **Emotiv Insight / EPOC X:** EMOTIV Launcher signed in → Lab → Setup → *Emotiv Insight / EPOC X* → your Cortex client ID and secret. Without a raw-EEG licence it falls back to Emotiv's band-power stream (the world and markers run; personal models need raw EEG).
+- **Muse, OpenBCI, 40 BrainFlow boards, LSL, EDF/CSV replay:** Lab → Setup. See `docs/HARDWARE.md`.
+- **VR:** open the live page in the headset's browser and press *VR*.
+
+| Key | |
+|---|---|
+| drag | look around (deck view) |
+| `V` | deck / follow camera |
+| `L` | logbook |
+| `F` | full screen |
+
+## Build and test
+```bash
+cd app && npm install && npm run build     # -> web/index.html (EMOTIF_VOYAGE=0 builds the lab-first layout)
+./run_tests.sh                             # parity, cleaning, training, server, app, replay, full browser run incl. VR rig and voyage
+```
+
+## Layout
+```
+app/src/     TypeScript app: engine, cleaning, decoder, sources (Cortex, Muse, OpenBCI, LSL), world, terrain (worker), main
+emotif/      Python twin of the pipeline, server, recorder, audit
+research/    decoders, cross-stimulus test, face audit, closed-loop audit, figures
+results/     every number in docs/RESULTS.md, with the script that made it
+docs/        RESULTS · METHODOLOGY · RESEARCH_PLAN · LITERATURE · HARDWARE · DATASETS
+```
+
+## Limits
+- Emotion from EEG is noisy and person-specific. This is a regulation and research tool, not a diagnosis or treatment.
+- Public-data decoders don't transfer across stimuli (above); the personal calibration is what makes live states meaningful.
+- Focus/relax control reads posterior alpha and needs a few seconds per action.
+
+Data: GAMEEMO (Alakus et al. 2020), Bird et al. (2018), EEGdenoiseNet (Zhang et al. 2021). Image credits: `docs/IMAGE_CREDITS.md`.
