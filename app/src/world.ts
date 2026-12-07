@@ -9,7 +9,10 @@ import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import { slewToward } from "./safety";
 import { forward, inverse, INIT, L2, T2, type Pose } from "./arm";
-import { CHUNK, REGION, Terrain, buildChunk, type ChunkGeometry, type ChunkMood, type Culture, type Landmark } from "./terrain";
+import type { AudioState } from "./ambience";
+import { dolphinGeometry, whaleGeometry } from "./creatures";
+import { Ribbon, foamTexture } from "./wake";
+import { CHUNK, REGION, LANDMARK_INFO, Terrain, buildChunk, type ChunkGeometry, type ChunkMood, type Culture, type Landmark } from "./terrain";
 import { DEFAULT_SPEC, validateSpec, type Weather, type WorldSpec } from "./worldspec";
 
 const PAL = { // [sky top, horizon, ground low, ground high, accent]
@@ -136,7 +139,9 @@ vec3 naturalShade(vec3 n, float kind, out float alpha) {
     n = normalize(mix(vec3(0.0, 1.0, 0.0), n, 0.3));
   } else if (kind == 6.0) {                    // leaf card: drawn leaves, coloured by the foliage (and its mood)
     vec4 lf = texture2D(tLeaves, vUv);
+    #ifdef CUTOUT
     if (lf.a < 0.12) discard;
+    #endif
     alpha = smoothstep(0.2, 0.6, lf.a);
     base = vColor / max(lum(vColor), 0.02) * lum(lf.rgb) * 0.5;
   } else if (kind == 1.0) {                    // inner crown volume and conifer needles
@@ -261,7 +266,8 @@ void main() {
 }`;
 const SKY_VS = /* glsl */`
 varying vec3 vDir;
-void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`;
+// pinned to the far plane (z = w): drawn after the opaque world, it is shaded only where nothing covers it
+void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`;
 const SKY_FS = /* glsl */`
 uniform vec3 uTop, uHorizon, uSunDir, uSunColor, uAccent;
 uniform float uNight, uNeon, uCloud, uCloudT, uStorm, uSkyRot, uSkyOn;
@@ -529,6 +535,16 @@ export class World {
   private waterTime = 0;
   // adaptive resolution: keep ~30+ fps on weak GPUs by lowering the render scale
   private maxPR = 1;
+  private baseMaxPR = 1;
+  private perf = false;
+  /** Performance mode (laptops on battery, older GPUs): at most 75 % render scale and a nearer horizon. */
+  get performanceMode(): boolean { return this.perf; }
+  set performanceMode(on: boolean) {
+    this.perf = on;
+    this.maxPR = on ? Math.min(this.baseMaxPR, 0.75) : this.baseMaxPR;
+    this.radius = on ? Math.min(RADIUS, 2) : RADIUS;
+    if (this.ok && this.pr > this.maxPR) { this.pr = this.maxPR; this.renderer.setPixelRatio(this.pr); this.resize(); }
+  }
   private pr = 1;
   private frameEma = 1 / 60;
   private slowFor = 0;
@@ -568,6 +584,7 @@ export class World {
   private chunkMood = new Map<string, ChunkMood>();   // state when each chunk was first generated: the world remembers
   private cloudT = 0;
   private chunkMat!: THREE.ShaderMaterial;
+  private leafMat!: THREE.ShaderMaterial;
   private water!: THREE.Mesh;
   private sky!: THREE.Mesh;
   private orb!: THREE.Mesh;
@@ -595,7 +612,7 @@ export class World {
   private mapJob: { cx: number; cz: number; row: number; img: ImageData } | null = null;
   private control: { command: "idle" | "focus" | "relax"; level: number } = { command: "idle", level: 0 };
   interactive = true;
-  onInteract: ((type: "dodge" | "hit" | "calm" | "lift" | "place" | "helm" | "sail" | "stage" | "cleared", info: { x: number; z: number; t: number; placed: number }) => void) | null = null;
+  onInteract: ((type: "dodge" | "hit" | "calm" | "lift" | "place" | "helm" | "sail" | "stage" | "gate" | "cleared", info: { x: number; z: number; t: number; placed: number }) => void) | null = null;
   get placedCount(): number { return this.lit.size; }
   get carrying(): boolean { return !!this.carried; }
   get aiming(): boolean { return !!this.hazardNow; }   // rocks ahead: focus to steer clear
@@ -603,6 +620,15 @@ export class World {
   private ship!: THREE.Group;
   private planks: THREE.Texture | null = null;
   private sail!: THREE.Mesh;
+  private pennant!: THREE.Mesh;
+  private pennantBase!: Float32Array;
+  private lanternLight!: THREE.PointLight;
+  private wakes: Ribbon[] = [];
+  private wakeAcc = 0;
+  private wakeLast = new THREE.Vector3(1e9, 0, 1e9);
+  private foamTex: THREE.Texture | null = null;
+  private spray!: THREE.Points;
+  private sprayV!: Float32Array;   // per particle: vx, vy, vz, life left
   private shipParts: Record<string, THREE.Object3D> = {};
   private sailBands!: THREE.Group;
   private hullMat!: THREE.MeshLambertMaterial;
@@ -666,7 +692,8 @@ export class World {
     }
     // with multisampling (4 samples a pixel) native resolution is already smooth; supersampling on top of it cost
     // ~1.6x the pixels for little gain. Without multisampling (high-DPI screens) allow a little more.
-    this.maxPR = this.renderer.getContext().getContextAttributes()?.antialias ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+    this.baseMaxPR = this.renderer.getContext().getContextAttributes()?.antialias ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+    this.maxPR = this.perf ? Math.min(this.baseMaxPR, 0.75) : this.baseMaxPR;
     this.pr = Math.min(this.maxPR, 1);         // start modest; adapt() raises it when frames are fast
     this.renderer.setPixelRatio(this.pr);
     this.startWorker();
@@ -699,6 +726,18 @@ export class World {
     });
     const end = (e: PointerEvent) => { if (drag && e.pointerId === drag.id) drag = null; };
     el.addEventListener("pointerup", end); el.addEventListener("pointercancel", end);
+    // a tap (not a drag) on a landmark opens its card; hovering one shows a pointer
+    let tap: { x: number; y: number; t: number } | null = null;
+    el.addEventListener("pointerdown", e => { tap = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+    el.addEventListener("pointerup", e => {
+      if (!tap || Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 8 || performance.now() - tap.t > 600) { tap = null; return; }
+      tap = null;
+      if (this.mode === "world" && this.landRisen) this.onPick?.(this.pickLandmark(e.clientX, e.clientY));
+    });
+    el.addEventListener("pointermove", e => {
+      if (e.buttons || this.mode !== "world" || (this.hoverTick++ & 3)) return;
+      el.style.cursor = this.landRisen && this.pickLandmark(e.clientX, e.clientY) ? "pointer" : "";
+    });
     this.buildInnerWorld();
 
     this.armControls = new OrbitControls(this.armCamera, el);
@@ -711,6 +750,7 @@ export class World {
     this.buildArmScene();
 
     this.setSpec(this.specV);
+    this.warmUp();
     // VR: the camera rides a rig; on a headset the rig stands you on the deck and your head moves the view
     this.renderer.xr.enabled = true;
     this.scene.add(this.rig);
@@ -896,15 +936,17 @@ export class World {
   private buildInnerWorld() {
     const U = this.U;
     this.loadLibrary();
-    this.chunkMat = new THREE.ShaderMaterial({
-      uniforms: U, vertexShader: CHUNK_VS, fragmentShader: CHUNK_FS, side: THREE.DoubleSide,
-      alphaToCoverage: true,          // soft leaf edges with the renderer's multisampling (alpha is 1 everywhere else)
+    // two materials on one shader: everything solid (no discard, so hidden pixels are rejected before shading),
+    // and the leaf cards, cut out with soft edges from the renderer's multisampling
+    this.chunkMat = new THREE.ShaderMaterial({ uniforms: U, vertexShader: CHUNK_VS, fragmentShader: CHUNK_FS, side: THREE.DoubleSide });
+    this.leafMat = new THREE.ShaderMaterial({
+      uniforms: U, vertexShader: CHUNK_VS, fragmentShader: CHUNK_FS, side: THREE.DoubleSide, defines: { CUTOUT: 1 }, alphaToCoverage: true,
     });
     this.sky = new THREE.Mesh(new THREE.SphereGeometry(500, 32, 16), new THREE.ShaderMaterial({
       uniforms: U, vertexShader: SKY_VS, fragmentShader: SKY_FS, side: THREE.BackSide, depthWrite: false,
     }));
     this.sky.frustumCulled = false;
-    this.sky.renderOrder = -1;
+    this.sky.renderOrder = 1;   // after the opaque world (see SKY_VS), before anything transparent
     this.scene.add(this.sky);
     const span = 1800;   // reaches the horizon (camera far plane 900), so the sea never shows an edge
     const wg = new THREE.PlaneGeometry(span, span);
@@ -931,6 +973,7 @@ export class World {
     this.orb.add(this.halo);
     this.scene.add(this.orb);
     this.buildShip();
+    this.buildWake();
     this.buildSeaLife();
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
     this.sunLight = new THREE.DirectionalLight(0xffffff, 1.2);
@@ -953,7 +996,7 @@ export class World {
     // beacons: one per second of session, left along the explorer's path
     // the wake: small floating lights on the water, additive so they glow against the sea and fade into the fog
     this.beacons = new THREE.InstancedMesh(new THREE.SphereGeometry(0.32, 12, 6),
-      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.45, blending: THREE.AdditiveBlending, depthWrite: false }), this.beaconMax);
+      new THREE.MeshBasicMaterial({ transparent: true, opacity: 0.28, blending: THREE.AdditiveBlending, depthWrite: false }), this.beaconMax);
     this.beacons.count = 0;
     this.beacons.frustumCulled = false;
     this.beacons.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
@@ -978,22 +1021,68 @@ export class World {
   private lifeW: Record<string, number> = {};
   private lanterns: THREE.Mesh[] = [];
   private dolphins: THREE.Group[] = [];
+  private whale!: THREE.Group;
+  private whaleSpout!: THREE.Sprite;
+  private whaleT0 = -1;          // start of the current surfacing, or -1
+  private whaleNext = 30;        // world time of the next one
+  private whaleSide = 1;
+  private whaleCalled = false;
+  /** Sounds the world asks for (main.ts passes them to the soundscape). */
+  onSound: ((cue: "whale") => void) | null = null;
+
+  /** 16 s: rise and blow, cruise, then dive nose-down so the flukes lift clear of the water. */
+  private updateWhale() {
+    const ok = this.shipMode && this.landRisen && !this.paused && !["stress", "anxiety", "anger"].includes(this.realmName ?? "");
+    if (this.whaleT0 < 0) {
+      this.whale.visible = false; this.whaleSpout.visible = false;
+      if (ok && this.time > this.whaleNext) { this.whaleT0 = this.time; this.whaleSide = Math.random() < 0.5 ? -1 : 1; this.whaleCalled = false; }
+      else if (!ok) this.whaleNext = Math.max(this.whaleNext, this.time + 20);
+      return;
+    }
+    const p = (this.time - this.whaleT0) / 16;
+    if (p >= 1) { this.whaleT0 = -1; this.whaleNext = this.time + 55 + Math.random() * 60; return; }
+    const P = this.pos, hx = Math.cos(this.heading), hz = Math.sin(this.heading), wy = this.terrain.waterY;
+    const fwd = 62 - 30 * p, side = this.whaleSide * 27;
+    const sm = (a: number, b: number, x: number) => { const k = clamp((x - a) / (b - a), 0, 1); return k * k * (3 - 2 * k); };
+    const y = wy - 5 + 4.1 * sm(0, 0.3, p) - 3.0 * sm(0.62, 1, p);
+    const pitch = 0.12 * (1 - sm(0.2, 0.35, p)) - 0.8 * sm(0.6, 0.92, p);
+    this.whale.visible = true;
+    this.whale.position.set(P.x + hx * fwd - hz * side, y, P.z + hz * fwd + hx * side);
+    this.whale.rotation.set(0, -this.heading, pitch, "YXZ");
+    // the blow: a column of mist from the blowhole that rises and thins
+    const s = sm(0.27, 0.32, p) * (1 - sm(0.36, 0.48, p));
+    this.whaleSpout.visible = s > 0.01;
+    if (this.whaleSpout.visible) {
+      const bh = new THREE.Vector3(4.2, 1.9, 0).applyMatrix4(this.whale.matrixWorld);
+      this.whaleSpout.position.copy(bh);
+      const rise = sm(0.27, 0.4, p);
+      this.whaleSpout.scale.set(1.6 + 2.2 * rise, 2 + 6 * rise, 1);
+      (this.whaleSpout.material as THREE.SpriteMaterial).opacity = 0.75 * s;
+    }
+    if (!this.whaleCalled && p > 0.3) { this.whaleCalled = true; this.onSound?.("whale"); }
+  }
 
   /** Dolphins (calm), a sea serpent (stress), the Umibōzu's vast shape in the fog (anxiety), a ferryman's boat
    * (low mood) and floating lanterns (drowsy). Low-poly, lit like the ship, faded in with the realm. */
   private buildSeaLife() {
     const std = (c: number, e = 0) => new THREE.MeshLambertMaterial({ color: c, emissive: e, transparent: true });
     // dolphins
-    const dg = new THREE.Group();
-    const body = new THREE.SphereGeometry(1, 14, 10); body.scale(1.7, 0.42, 0.42);
-    const fin = new THREE.ConeGeometry(0.22, 0.7, 4); fin.translate(0, 0.55, 0); fin.rotateZ(-0.35);
-    const tail = new THREE.ConeGeometry(0.5, 0.25, 4); tail.rotateZ(Math.PI / 2); tail.scale(1, 1, 2.2); tail.translate(-1.75, 0, 0);
-    for (let i = 0; i < 3; i++) {
-      const d = new THREE.Group(), m = std(0x5d7486);
-      d.add(new THREE.Mesh(body, m), new THREE.Mesh(fin, m), new THREE.Mesh(tail, m));
-      d.scale.setScalar(1.5);
+    const dg = new THREE.Group(), dolphin = dolphinGeometry();
+    for (let i = 0; i < 4; i++) {
+      const d = new THREE.Group();
+      d.add(new THREE.Mesh(dolphin, new THREE.MeshLambertMaterial({ vertexColors: true, transparent: true })));
+      d.scale.setScalar(1.05 + 0.1 * (i % 2));
       dg.add(d); this.dolphins.push(d);
     }
+    // a humpback that sometimes surfaces off the beam in open water, blows, and dives with its flukes up
+    const wg = new THREE.Group();
+    wg.add(new THREE.Mesh(whaleGeometry(), new THREE.MeshLambertMaterial({ vertexColors: true })));
+    this.whaleSpout = new THREE.Sprite(new THREE.SpriteMaterial({ map: this.dotTex, color: 0xf4f8fb, transparent: true, opacity: 0, depthWrite: false }));
+    this.whaleSpout.center.set(0.5, 0);
+    this.scene.add(this.whaleSpout);
+    wg.visible = false;
+    this.whale = wg;
+    this.scene.add(wg);
     // sea serpent: humps of a coil breaking the surface
     const sg = new THREE.Group(), sm = std(0x2f4a3c);
     for (let i = 0; i < 5; i++) {
@@ -1034,6 +1123,7 @@ export class World {
   }
 
   private updateSeaLife(dt: number, motion: number) {
+    this.updateWhale();
     const P = this.pos, T = this.terrain, t = this.time, hx = Math.cos(this.heading), hz = Math.sin(this.heading);
     const at = (fwd: number, side: number): [number, number] => [P.x + hx * fwd - hz * side, P.z + hz * fwd + hx * side];
     for (const [k, g] of Object.entries(this.life)) {
@@ -1111,6 +1201,35 @@ export class World {
     const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, true), 120, 0.06, 6, true),
       new THREE.MeshLambertMaterial({ color: 0x4a3322, emissive: 0x120c07 }));
     g.add(hull, deck, rail, mast, spar, this.sail, bow);
+    // standing rigging: forestay, backstay and two shrouds a side, from the masthead to the rails
+    const rope = new THREE.MeshLambertMaterial({ color: 0x6b5638 }), up = new THREE.Vector3(0, 1, 0);
+    const top = new THREE.Vector3(0.3, MAST + 0.15, 0);
+    for (const [x, y, z] of [[3.35, 0.6, 0], [-2.55, 0.6, 0], [0.05, 0.52, 1.07], [0.05, 0.52, -1.07], [-0.75, 0.52, 1.0], [-0.75, 0.52, -1.0]]) {
+      const end = new THREE.Vector3(x, y, z), d = end.clone().sub(top), L = d.length();
+      const line = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, L, 4, 1, true), rope);
+      line.position.copy(top).addScaledVector(d, 0.5);
+      line.quaternion.setFromUnitVectors(up, d.normalize());
+      g.add(line);
+    }
+    // a pennant above the lantern, streaming aft and rippling with the wind (vertices moved in updateShipLook)
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.75, 5), wood);
+    pole.position.set(0.3, MAST + 0.55, 0);
+    const pg = new THREE.PlaneGeometry(1.3, 0.26, 14, 1);
+    pg.translate(-0.65, 0, 0);
+    const pp = pg.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pp.count; i++) { const u = -pp.getX(i) / 1.3; pp.setY(i, pp.getY(i) * (1 - 0.85 * u)); }
+    this.pennantBase = Float32Array.from(pp.array as ArrayLike<number>);
+    this.pennant = new THREE.Mesh(pg, new THREE.MeshLambertMaterial({ color: 0xa8322a, emissive: 0x2a0806, side: THREE.DoubleSide }));
+    this.pennant.position.set(0.28, MAST + 0.78, 0);
+    g.add(pole, this.pennant);
+    // the masthead lantern's cage around the glowing orb: a cap, a base and four posts in dark iron
+    const iron = new THREE.MeshLambertMaterial({ color: 0x1d1a17 }), cage = new THREE.Group();
+    const cap = new THREE.Mesh(new THREE.ConeGeometry(0.3, 0.24, 8), iron); cap.position.y = 0.33;
+    const ring = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.26, 0.06, 8), iron); ring.position.y = -0.27;
+    cage.add(cap, ring);
+    for (let k = 0; k < 4; k++) { const a = k * Math.PI / 2 + Math.PI / 4, post = new THREE.Mesh(new THREE.CylinderGeometry(0.014, 0.014, 0.56, 4), iron); post.position.set(Math.cos(a) * 0.22, 0.03, Math.sin(a) * 0.22); cage.add(post); }
+    cage.position.set(0.3, MAST + 0.35, 0);
+    g.add(cage);
     // parts that morph in with the tradition of the sea (scaled from 0 to 1 when it changes)
     const dark = new THREE.MeshLambertMaterial({ color: 0x3a2a1e }), paint = new THREE.MeshLambertMaterial({ color: 0xf1ede4 }), ink = new THREE.MeshBasicMaterial({ color: 0x111111 });
     const dragon = new THREE.Group();                                         // Norse: a carved dragon head on a high stem
@@ -1160,6 +1279,73 @@ export class World {
     this.scene.add(g);
   }
 
+  /** The lantern's light on the deck and sails (always in the scene, so adding it never recompiles a material),
+   * the foam wake (a stern trail and the two arms of the bow wave) and spray thrown up at the bow. */
+  private buildWake() {
+    this.lanternLight = new THREE.PointLight(0xffc46b, 0, 12, 1.5);
+    this.lanternLight.position.set(0.3, MAST + 0.35, 0);
+    this.ship.add(this.lanternLight);
+    this.foamTex = foamTexture();
+    const foam = new THREE.MeshBasicMaterial({ map: this.foamTex, vertexColors: true, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide,
+      color: this.foamTex ? 0xffffff : 0xe8eef2, opacity: this.foamTex ? 0.9 : 0.35 });
+    this.wakes = [new Ribbon(70, foam, 0.55, 0.35, 0, 7), new Ribbon(30, foam, 0.25, 0.25, 1.1, 2.6), new Ribbon(30, foam, 0.25, 0.25, 1.1, 2.6)];
+    for (const r of this.wakes) { r.mesh.renderOrder = 2; this.scene.add(r.mesh); }
+    const N = 90, pos = new Float32Array(N * 3).fill(0);
+    this.sprayV = new Float32Array(N * 4);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute("position", new THREE.BufferAttribute(pos, 3).setUsage(THREE.DynamicDrawUsage));
+    this.spray = new THREE.Points(g, new THREE.PointsMaterial({ size: 0.08, map: this.dotTex, color: 0xf2f7fa, transparent: true, opacity: 0.6, depthWrite: false }));
+    this.spray.frustumCulled = false;
+    this.spray.visible = false;
+    this.scene.add(this.spray);
+  }
+
+  private updateWake(dt: number) {
+    const M = this.ship.matrixWorld, y = this.terrain.waterY + 0.035, sp = this.shipSpeed;
+    const k = clamp(sp / 6, 0, 1);
+    const at = (x: number, z: number) => new THREE.Vector3(x, 0, z).applyMatrix4(M);
+    const stern = at(-2.7, 0), bowL = at(2.7, -0.75), bowR = at(2.7, 0.75);
+    if (Math.hypot(stern.x - this.wakeLast.x, stern.z - this.wakeLast.z) > 15) for (const r of this.wakes) r.clear();   // moved, not sailed
+    this.wakeLast.set(stern.x, 0, stern.z);
+    for (const r of this.wakes) r.mesh.visible = true;
+    const c = Math.cos(this.heading), s = Math.sin(this.heading);   // forward (x, z); starboard is (-s, c)
+    this.wakeAcc += dt;
+    if (this.wakeAcc > 0.09) {
+      this.wakeAcc = 0;
+      if (k > 0.03) {
+        this.wakes[0].push(stern.x, stern.z, this.time, 0, 0, k * 0.7);
+        this.wakes[1].push(bowL.x, bowL.z, this.time, s - c * 0.3, -c - s * 0.3, k);   // port arm drifts out to port and astern
+        this.wakes[2].push(bowR.x, bowR.z, this.time, -s - c * 0.3, c - s * 0.3, k);
+      }
+    }
+    const scroll = -this.time * 0.08;
+    this.wakes[0].update(this.time, y, stern, scroll);
+    this.wakes[1].update(this.time, y + 0.005, bowL, scroll);
+    this.wakes[2].update(this.time, y + 0.005, bowR, scroll);
+    // spray: thrown up and forward at the stem, more with speed and rough water
+    const P = this.spray.geometry.attributes.position as THREE.BufferAttribute, V = this.sprayV, n = P.count;
+    const rate = (k * 26 + this.U.uFoam.value * 30) * (this.reducedMotion ? 0.3 : 1);   // droplets a second
+    let want = rate * dt;
+    const tip = at(3.3, 0);
+    let alive = 0;
+    for (let i = 0; i < n; i++) {
+      if (V[i * 4 + 3] > 0) {
+        V[i * 4 + 3] -= dt; V[i * 4 + 1] -= 9.8 * dt;
+        P.setXYZ(i, P.getX(i) + V[i * 4] * dt, P.getY(i) + V[i * 4 + 1] * dt, P.getZ(i) + V[i * 4 + 2] * dt);
+        if (V[i * 4 + 3] <= 0 || P.getY(i) < this.terrain.waterY) { V[i * 4 + 3] = 0; P.setXYZ(i, 0, -999, 0); } else alive++;
+      } else if (want > Math.random()) {
+        want -= 1;
+        const side = Math.random() < 0.5 ? -1 : 1, lat = (0.6 + Math.random()) * side;
+        P.setXYZ(i, tip.x - s * side * 0.3, this.terrain.waterY + 0.25, tip.z + c * side * 0.3);
+        V[i * 4] = c * sp * 0.6 - s * lat; V[i * 4 + 2] = s * sp * 0.6 + c * lat;
+        V[i * 4 + 1] = 1.6 + Math.random() * 1.8 * (0.5 + k); V[i * 4 + 3] = 0.5 + Math.random() * 0.5;
+        alive++;
+      } else P.setXYZ(i, 0, -999, 0);
+    }
+    P.needsUpdate = true;
+    this.spray.visible = alive > 0;
+  }
+
   // ---------------------------------------------------------------- the ship reflects you
   /** Sail colour follows the state; in a stage the sail is reefed and unfurls as calm builds (the ship itself shows
    * the regulation); it billows with speed; a gold band is sewn on for each stage cleared; and the rig takes the
@@ -1189,11 +1375,27 @@ export class World {
       part.visible = sc > 0.01;
     }
     this.sailBands.children.forEach((b, i) => { b.visible = i < this.stages.length; });
+    // the pennant streams aft and ripples, faster in wind
+    const pa = this.pennant.geometry.attributes.position as THREE.BufferAttribute, B = this.pennantBase, wv = 0.5 + 1.2 * this.U.uSway.value;
+    for (let i = 0; i < pa.count; i++) {
+      const u = -B[i * 3] / 1.3;
+      pa.setZ(i, Math.sin(this.time * (5 + 3 * wv) - u * 6) * 0.14 * u * wv);
+      pa.setY(i, B[i * 3 + 1] - u * u * 0.12 / wv);
+    }
+    pa.needsUpdate = true;
+    // the lantern lights the deck and sail, strongly at night, softly by day
+    this.lanternLight.intensity = (0.6 + 5 * this.U.uNight.value) * (0.85 + 0.15 * this.breathPhase);
     // the lantern swells with the breathing pace
     const hb = this.carried ? 9 + Math.sin(this.time * 5) * 0.8 : 5 + 2.5 * this.paceK * this.breathPhase;
     this.halo.scale.setScalar(hb);
   }
   private shipSpeed = 0;
+  /** What the soundscape follows (ambience.ts). */
+  get audioState(): AudioState {
+    const U = this.U;
+    return { storm: U.uStorm.value, wind: clamp((U.uSway.value - 0.25) / 1.6, 0, 1), speed: this.shipSpeed,
+      breath: this.paceK > 0.15 ? this.breathPhase : null, rough: U.uFoam.value };
+  }
   private tmpC2 = new THREE.Color();
   /** Breathing pace, 0 (out) .. 1 (in), one breath per 10 s: 4 s in, 6 s out. paceK is how strongly the sea shows it. */
   breathPhase = 0;
@@ -1272,7 +1474,7 @@ export class World {
     this.labels.set(L.key, sp);
   }
 
-  private showToast(name: string, n: number, kicker = "Discovered", sub = `${n} landmark${n === 1 ? "" : "s"} in the logbook`) {
+  private showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap it to read its story`) {
     if (!this.toast) return;
     this.toast.textContent = "";
     const a = document.createElement("div");
@@ -1387,6 +1589,7 @@ export class World {
 
   private onKey(e: KeyboardEvent, down: boolean) {
     if (this.mode !== "world") return;
+    if (this.lookKey(e.code, down)) { e.preventDefault(); return; }
     const k = ({ ArrowUp: "f", KeyW: "f", ArrowDown: "b", KeyS: "b", ArrowLeft: "l", KeyA: "l", ArrowRight: "r", KeyD: "r" } as Record<string, string>)[e.code];
     if (!k) return;
     e.preventDefault();
@@ -1454,7 +1657,10 @@ export class World {
     geom.setAttribute("aUv", new THREE.BufferAttribute(g.uv, 2));
     geom.setIndex(new THREE.BufferAttribute(g.index, 1));
     geom.computeBoundingSphere();
-    const mesh = new THREE.Mesh(geom, this.chunkMat);
+    const nIdx = g.index.length, cut = Math.min(g.cutout ?? nIdx, nIdx);
+    geom.addGroup(0, cut, 0);
+    if (cut < nIdx) geom.addGroup(cut, nIdx - cut, 1);
+    const mesh = new THREE.Mesh(geom, [this.chunkMat, this.leafMat]);
     mesh.matrixAutoUpdate = false;
     this.scene.add(mesh);
     this.chunks.set(key, { mesh, features: g.features, lod });
@@ -1704,7 +1910,10 @@ export class World {
       need = Math.min(need, t.y + 70);
       if (need > c.y) c.y += (need - c.y) * Math.min(1, dt * 5);
     }
-    if (deck) {   // stand at the bow: eye height on the rig, looking where you've dragged
+    if (deck) {   // stand on the foredeck: eye height on the rig, looking where you've dragged or turned
+      const K = this.keys;
+      this.lookYaw -= ((K.has("lookLeft") ? 1 : 0) - (K.has("lookRight") ? 1 : 0)) * 1.6 * dt;
+      this.lookPitch = clamp(this.lookPitch + ((K.has("lookUp") ? 1 : 0) - (K.has("lookDown") ? 1 : 0)) * 1.1 * dt, -1.2, 1.1);
       this.camera.position.set(0, 1.6, 0);
       this.camera.rotation.set(this.lookPitch, -this.lookYaw, 0, "YXZ");
     }
@@ -1728,9 +1937,12 @@ export class World {
       this.orb.position.set(0.3, MAST + 0.35, 0).applyMatrix4(this.ship.matrixWorld);
       if (this.inVR) { this.placeRig(); this.updateVrHud(dt); }
       else if (this.deckView) this.placeRig();
-      this.orb.scale.setScalar(0.55);
+      this.orb.scale.setScalar(0.3);   // the flame inside the masthead lantern's cage
       this.updateShipLook(dt);
+      this.updateWake(dt);
     } else {
+      for (const r of this.wakes) r.mesh.visible = false;
+      if (this.spray) this.spray.visible = false;
       this.orb.scale.setScalar(1);
       this.orb.position.y += Math.sin(this.time * 1.4) * 0.25;
     }
@@ -2030,6 +2242,61 @@ export class World {
   }
   private hazardNow: { x: number; z: number } | null = null;
 
+  private ensureGateMats() {
+    if (!this.gateMats.length) this.gateMats = [
+      new THREE.MeshLambertMaterial({ color: 0xcfc6b4 }),
+      new THREE.MeshBasicMaterial({ color: 0xffd58a, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
+    ];
+  }
+
+  /** On deck the arrow keys turn your head (the ship is steered by the brain). True when the key was used. */
+  lookKey(code: string, down: boolean): boolean {
+    if (!code.startsWith("Arrow")) return false;
+    const k = "look" + code.slice(5);
+    if (!down) { this.keys.delete(k); return this.deckView; }   // always released, so a view change can't leave it held
+    if (!this.deckView) return false;
+    this.keys.add(k); this.lastInteract = this.time;
+    return true;
+  }
+  /** The landmark under a screen point (within 56 px of its beacon, nearest first), or null. */
+  pickLandmark(clientX: number, clientY: number): Landmark | null {
+    const r = this.renderer.domElement.getBoundingClientRect(), P = this.pos, v = new THREE.Vector3();
+    this.camera.updateMatrixWorld();
+    let best: Landmark | null = null, bestD = 56;
+    for (const L of this.terrain.landmarksNear(P.x, P.z, 260)) {
+      v.set(L.beacon[0], L.beacon[1] - 1.5 - (1 - this.U.uEmerge.value) * 48, L.beacon[2]).project(this.camera);
+      if (v.z > 1 || v.z < -1) continue;   // behind the camera or past the far plane
+      const sx = r.left + (v.x + 1) / 2 * r.width, sy = r.top + (1 - v.y) / 2 * r.height;
+      const d = Math.hypot(sx - clientX, sy - clientY);
+      if (d < bestD) { bestD = d; best = L; }
+    }
+    return best;
+  }
+  /** Facts for a landmark's card. */
+  landmarkCard(L: Landmark): { name: string; culture: string; text: string; ref: string; lit: boolean } {
+    const info = LANDMARK_INFO[L.kind];
+    return { name: L.name, culture: L.culture, text: info.text, ref: info.ref, lit: this.lit.has(L.key) };
+  }
+  /** A tap on the world: the landmark there, or null (tapped elsewhere). */
+  onPick: ((L: Landmark | null) => void) | null = null;
+  private hoverTick = 0;
+
+  /** Compile every material the voyage can show later (ship parts, rocks, gates, sea life, leaf cards) while the
+   * world loads: a shader program compiled the first time it comes into view stalls that frame by 50-200 ms. */
+  private warmUp() {
+    if (!this.rockGeo) { this.rockGeo = rockGeometry(); this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }); }
+    this.ensureGateMats();
+    const box = new THREE.BoxGeometry(0.01, 0.01, 0.01), tmp = new THREE.Group();
+    tmp.add(new THREE.Mesh(this.rockGeo, this.rockMat!), ...this.gateMats.map(m => new THREE.Mesh(box, m)),
+      new THREE.Mesh(box, this.chunkMat), new THREE.Mesh(box, this.leafMat));
+    this.scene.add(tmp);
+    const hidden: THREE.Object3D[] = [];
+    this.scene.traverse(o => { if (!o.visible) { hidden.push(o); o.visible = true; } });
+    try { this.renderer.compile(this.scene, this.camera); }
+    catch { /* a context that can't compile up front still compiles on first draw */ }
+    finally { for (const o of hidden) o.visible = false; this.scene.remove(tmp); box.dispose(); }
+  }
+
   /** The stage's way out: a pair of stone pillars and a column of light in open water ahead. */
   private openGate(S: Stage) {
     const T = this.terrain, P = this.pos;
@@ -2041,10 +2308,7 @@ export class World {
     }
     S.phase = "gate"; S.gateAt = this.time; S.breathe = false;
     if (!ok) { this.endStage(true); return; }
-    if (!this.gateMats.length) this.gateMats = [
-      new THREE.MeshLambertMaterial({ color: 0xcfc6b4 }),
-      new THREE.MeshBasicMaterial({ color: 0xffd58a, transparent: true, opacity: 0.22, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }),
-    ];
+    this.ensureGateMats();
     const [stone, light] = this.gateMats, g = new THREE.Group(), y = T.waterY;
     const a = Math.atan2(gz - P.z, gx - P.x);
     for (const sw of [-1, 1]) {
@@ -2062,6 +2326,7 @@ export class World {
     this.scene.add(g);
     S.gate = g; S.gx = gx; S.gz = gz;
     this.showToast("The way is open", this.stages.length + 1, S.title, "Sail through the gate");
+    this.onInteract?.("gate", { x: P.x, z: P.z, t: this.time, placed: this.stages.length });
   }
 
   /** Leave the stage: sailed through the gate (cleared) or abandoned (a study protocol started, a new world). */
@@ -2439,7 +2704,13 @@ export class World {
     }
   }
 
+  private frameErr = false;
+  /** One animation frame. An exception is reported once and the loop goes on, so one bad frame can't freeze the world. */
   private frame(t: number) {
+    try { this.frameBody(t); }
+    catch (e) { if (!this.frameErr) { this.frameErr = true; console.error("world frame failed:", e); } }
+  }
+  private frameBody(t: number) {
     const dt = Math.max(0, Math.min(0.25, (t - this.last) / 1000));
     this.last = t;
     const motion = this.reducedMotion ? 0.3 : 1;

@@ -23,7 +23,9 @@ EEG ─▶ filter ─▶ face indices (blink, jaw) ─▶ artifact repair ─▶
 - **Regulation stages.** A negative state that holds for 2 s turns the current sea into a stage. Headwind slows the ship to 35 % until a calm meter fills, which only moves while your decoded calm is above a personal bar. The bar adapts (0.25–0.55), so the stage stays hard. A 6-breaths-per-minute pace runs through the swell, the ship's bob and the lantern.
 - **Brain-only control.** A selector sweeps port, ahead and starboard; sustained focus takes the highlighted move. Relaxing shortens sail. Near a dark landmark, focus kindles the lantern and relaxing sends the flame to light it. Control freezes whenever the face is active, so blinking or clenching does nothing.
 - **A ship that reflects you.** Sail colour follows the state, the sail reefs with the calm meter and billows with speed, and a gold band is added for every stage cleared. The hull takes on the build of the sea it enters: Norse prow, Polynesian outrigger, junk battens, Greek oculus, papyrus stern, skin hull.
-- **Twelve traditions, 24 myths.** Greek, Polynesian, Celtic, Norse, Egyptian, Japanese, Chinese, Hindu, Aztec, Mesopotamian, Inuit and Slavic seas, each landmark with a cited source.
+- **Twelve traditions, 24 myths, 23 kinds of monument.** Greek, Polynesian, Celtic, Norse, Egyptian, Japanese, Chinese, Hindu, Aztec, Mesopotamian, Inuit and Slavic seas. Tap any monument for a card on what it is, with its source.
+- **A sea you can hear.** Procedural sound with no recordings: the swell (which follows the breathing pace during a stage), foam along the hull, wind that rises with the storm, the hull's creak, soft bells when a stage begins, the gate opens or a lantern is lit, and a distant whale. `M` mutes.
+- **A living sea.** Foam wake and bow wave, spray at the stem, rigging and a pennant streaming in the wind, a caged masthead lantern that lights the deck at night, dolphins alongside when you are calm, and a humpback that sometimes surfaces, blows and dives.
 - **Logbook.** Seconds per stage (the learning curve), difficulty level and breathing-guide use, exported as CSV.
 - **Yoked sham control.** Every real session is recorded window by window; a sham session replays one, so it has real pacing, stages and helm moves while the link to the present brain is cut. Traces can be exported and imported (Lab → How the world responds).
 
@@ -49,11 +51,14 @@ Or open `web/index.html` directly: the simulator, replay and the whole world run
 - **Emotiv Insight / EPOC X:** EMOTIV Launcher signed in → Lab → Setup → *Emotiv Insight / EPOC X* → your Cortex client ID and secret. Without a raw-EEG licence it falls back to Emotiv's band-power stream (the world and markers run; personal models need raw EEG).
 - **Muse, OpenBCI, 40 BrainFlow boards, LSL, EDF/CSV replay:** Lab → Setup. See `docs/HARDWARE.md`.
 - **VR:** open the live page in the headset's browser and press *VR*.
+- **Older laptops:** Lab → World → *Performance mode* (lower resolution, nearer horizon). The renderer also adapts its resolution to hold 50–60 fps.
 
 | Key | |
 |---|---|
-| drag | look around (deck view) |
+| drag or arrow keys | look around (deck view) |
+| tap / click | open a monument's card |
 | `V` | deck / follow camera |
+| `M` | sound on / off |
 | `L` | logbook |
 | `F` | full screen |
 

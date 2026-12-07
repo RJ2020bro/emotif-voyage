@@ -52,7 +52,7 @@ console.log(`web/index.html ${(html.length / 1024).toFixed(0)} KB`);
 if (process.argv.includes("--test-bundles")) {
   const dir = join(here, "dist-test");
   mkdirSync(dir, { recursive: true });
-  for (const m of ["dsp", "montage", "model", "intent", "arm", "director", "engine", "asr", "artifact", "edf", "sources", "safety", "worldspec", "terrain", "face", "cortex", "states", "checkin", "interact"]) {
+  for (const m of ["dsp", "montage", "model", "intent", "arm", "director", "engine", "asr", "artifact", "edf", "sources", "safety", "worldspec", "terrain", "face", "cortex", "states", "checkin", "interact", "wake", "yoke", "creatures"]) {
     await build({ entryPoints: [join(here, "src", `${m}.ts`)], bundle: true, format: "cjs", platform: "node", outfile: join(dir, `${m}.cjs`), logLevel: "warning" });
   }
   console.log("test bundles in app/dist-test/");

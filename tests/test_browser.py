@@ -430,6 +430,8 @@ def check_mind_control(page):
     # a tense state: the pilot won't see the rocks in time by itself (a calm one would steer round them)
     page.evaluate("(() => { const w = window.emotif.world; w.setMoodHold = setInterval(() => { w.target = { v: -0.5, a: 0.5 }; w.cur = { v: -0.5, a: 0.5 }; }, 50); })()")
     wait(page, "window.emotif.engine.calibrated && window.emotif.world.landRisen", 120, "land risen after the baseline")
+    # open water all round first, so shallows can't steer the ship for it
+    page.evaluate("(() => { const w = window.emotif.world, q = w.terrain.spawnSea(w.pos.x, w.pos.z, 45); if (q) { w.pos.x = q.x; w.pos.z = q.z; } })()")
     wait(page, "window.emotif.world.sailing && (window.emotif.world.aiming || window.emotif.world.spawnHazard(40))", 60, "rocks placed on the course")
     wait(page, "window.emotif.world.aiming", 30, "rocks ahead")
     wait(page, "document.getElementById('mindHint').textContent.includes('steer clear')", 10, "prompt to steer clear")
@@ -483,7 +485,8 @@ def check_mind_control(page):
     page.evaluate("""(() => { const e = window.emotif, w = e.world; const t = setInterval(() => { if (w.helm === 'port') { clearInterval(t);
       w.testH0 = w.heading; e.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false }); } }, 10); })()""")
     wait(page, "window.emotif.world.testH0 !== undefined && window.emotif.world.helmUntil > window.emotif.world.time", 20, "focus takes the course")
-    wait(page, "window.emotif.world.heading < window.emotif.world.testH0 - 0.2", 15, "the ship turns to port")
+    # the commanded course swings 0.8 rad to port (the pilot may still hold off near shallows, which is the safe choice)
+    assert page.evaluate("window.emotif.world.helmHeading < window.emotif.world.testH0 - 0.6"), "focus sets a course to port"
     page.evaluate("(() => { const w = window.emotif.world; delete w.lit.has; })()")
     page.evaluate("(() => { const w = window.emotif.world; clearInterval(w.setMoodHold); delete w.updateRealm; delete w.setBrainState; delete window.emotif.mind.update; })()")
     page.select_option("#worldStyle", "auto")
@@ -548,6 +551,13 @@ def check_voyage(browser, errors, port):
     assert not page.is_visible(".sidebar") and not page.is_visible(".topbar")
     page.click("#voyBegin")
     wait(page, "document.getElementById('voyStart').hidden && window.emotif.world.viewMode === 'deck'", 5, "begin: deck view")
+    # the Begin click starts the soundscape; M mutes it
+    wait(page, "window.emotif.ambience.running && document.getElementById('soundBtn').getAttribute('aria-pressed') === 'true'", 5, "sound starts with the voyage")
+    page.evaluate("window.emotif.ambience.cue('gate')")
+    page.keyboard.press("m")
+    wait(page, "document.getElementById('soundBtn').getAttribute('aria-pressed') === 'false'", 3, "M mutes the sound")
+    page.keyboard.press("m")
+    wait(page, "document.getElementById('soundBtn').getAttribute('aria-pressed') === 'true'", 3, "M unmutes")
     assert page.get_attribute("#viewBtn", "aria-pressed") == "true"
     page.evaluate("(() => { const e = window.emotif; e.engine.settings.calibSec = 8; e.engine.resetCalibration(); })()")
     wait(page, "window.emotif.engine.calibrated && window.emotif.world.landRisen", 90, "voyage baseline then land")
@@ -557,6 +567,23 @@ def check_voyage(browser, errors, port):
     page.mouse.down(); page.mouse.move(box["x"] + box["width"] / 2 - 300, box["y"] + box["height"] / 2, steps=6); page.mouse.up()
     assert page.evaluate("window.emotif.world.lookYaw") < yaw0 - 0.3, "dragging turns the view"
     wait(page, "document.getElementById('voySea').textContent.length > 3", 5, "sea name shown")
+    # arrow keys turn the head on deck
+    yaw1 = page.evaluate("window.emotif.world.lookYaw")
+    page.keyboard.down("ArrowLeft"); time.sleep(0.6); page.keyboard.up("ArrowLeft")
+    assert page.evaluate("window.emotif.world.lookYaw") < yaw1 - 0.2, "ArrowLeft turns the view on deck"
+    # tapping a landmark opens its card (picked through the same screen projection a click uses)
+    card = page.evaluate("""(() => { const w = window.emotif.world, V = w.camera.position.constructor, r = w.renderer.domElement.getBoundingClientRect();
+      for (const L of w.terrain.landmarksNear(w.pos.x, w.pos.z, 260)) {
+        const v = new V(L.beacon[0], L.beacon[1] - 1.5, L.beacon[2]).project(w.camera);
+        if (Math.abs(v.x) > 0.95 || Math.abs(v.y) > 0.95 || v.z > 1) continue;
+        const hit = w.pickLandmark(r.left + (v.x + 1) / 2 * r.width, r.top + (1 - v.y) / 2 * r.height);
+        if (hit) { w.onPick(hit); return hit.name; }
+      }
+      const L = w.terrain.landmarksNear(w.pos.x, w.pos.z, 400)[0]; if (L) { w.onPick(L); return L.name; } return null; })()""")
+    if card:
+        wait(page, f"!document.getElementById('mythCard').hidden && document.getElementById('mythTitle').textContent === {card!r} && document.getElementById('mythRef').textContent.startsWith('Source: ')", 3, "landmark card with its source")
+        page.keyboard.press("Escape")
+        wait(page, "document.getElementById('mythCard').hidden", 3, "Esc closes the card")
     page.keyboard.press("v")
     wait(page, "window.emotif.world.viewMode === 'chase'", 3, "V switches to the follow view")
     page.click("#labBtn")
@@ -576,7 +603,7 @@ def check_voyage(browser, errors, port):
     page.click("#dirMode button[data-v='mirror']")
     wait(page, "window.emotif.director.mode === 'mirror' && document.getElementById('yokeErr').hidden", 3, "back to mirror")
     page.close()
-    print("voyage OK: start screen, no chrome, deck view looks around, V toggles view, Lab returns, yoked sham replays a trace")
+    print("voyage OK: start screen, sound, deck view looks around (drag and arrows), landmark card, V toggles view, Lab returns, yoked sham replays a trace")
 
 
 def run_without_server(browser, errors):

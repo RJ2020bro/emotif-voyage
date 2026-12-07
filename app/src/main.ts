@@ -1,5 +1,6 @@
 import { Engine, emotionWord, fitCheck, type WindowEvent, type Normalization, type FitStatus, type Cleaning } from "./engine";
 import { World, affectCss } from "./world";
+import type { Landmark } from "./terrain";
 import { STYLES, STYLE_LABELS, interpretPrompt, validateSpec, type Style, type WorldSpec } from "./worldspec";
 import { Director, TARGETS, type DirectorMode, type VA } from "./director";
 import { ArmController, INTENT_ACTIONS, INIT, type ArmMode } from "./arm";
@@ -10,6 +11,7 @@ import { STATES, STATE_LABEL, calibrateStates, validateStates, type PersonalStat
 import { CheckinAccumulator, MIN_DAYS, trends, type CheckinEntry } from "./checkin";
 import { AlphaControl } from "./interact";
 import { Yoke, parseTrace, type YokeSample } from "./yoke";
+import { Ambience } from "./ambience";
 import { Simulator, CsvPlayback, MuseBluetooth, OpenBciSerial, SIM_MONTAGES, simBlockFor, type Source, type SourceSink, type SimMode } from "./sources";
 import { IntentDetector, median } from "./intent";
 import { ProtocolRunner, PROTOCOLS, samClass, type RunResult, type Protocol } from "./protocol";
@@ -133,7 +135,8 @@ class App {
   muse = new MuseBluetooth();
   checkinAcc: CheckinAccumulator | null = null;
   mind = new AlphaControl();
-  yoke = new Yoke(0.25);   // yoked sham: records real sessions, replays one in place of the brain
+  yoke = new Yoke(0.25);
+  ambience = new Ambience();   // yoked sham: records real sessions, replays one in place of the brain
   brainSeeded = false;
   checkinDone: CheckinAccumulator | null = null;
   cyton = new OpenBciSerial();
@@ -193,15 +196,20 @@ class App {
       if (saved) this.world.setSpec(validateSpec(saved));
       this.world.explore = store.get("explore", true);
       this.world.interactive = store.get("worldMind", true);
+      this.world.performanceMode = store.get("perfMode", false);
       this.world.onInteract = (type, info) => {
         this.marker(`mind_${type}`, info);
         const said: Record<string, string> = { dodge: "Steered clear", hit: "Hit the rocks", calm: "Calmer", lift: "Lantern lit", place: "Beacon lit",
-          helm: "Course changed", sail: "Sail shortened", stage: "A storm holds the ship. Calm your mind to leave.", cleared: "Stage cleared" };
+          helm: "Course changed", sail: "Sail shortened", stage: "A storm holds the ship. Calm your mind to leave.", gate: "The way is open", cleared: "Stage cleared" };
+        const cue = ({ stage: "stage", gate: "gate", cleared: "cleared", place: "lantern" } as const)[type as "stage" | "gate" | "cleared" | "place"];
+        if (cue) this.ambience.cue(cue);
         this.announcer?.say(`mind:${type}`, said[type] ?? "", 2);
         if (type === "cleared" && !$("logbook").hidden) this.renderLogbook();
       };
       ($("worldExplore") as HTMLInputElement).checked = this.world.explore;
       this.world.breathEl = $("breathDot");
+      this.world.onSound = c => this.ambience.cue(c);
+      this.world.onPick = L => { if (L) this.showMythCard(L); else this.hideMythCard(); };
       void World.vrSupported().then(ok => { $("vrBtn").hidden = !ok; $("voyVR").hidden = !ok; });
       const wantVoyage = new URLSearchParams(location.search).has("voyage") || store.get("voyage", VOYAGE_DEFAULT);
       if (wantVoyage) this.setVoyage(true, true);
@@ -239,14 +247,19 @@ class App {
     window.addEventListener("keydown", e => {
       if (e.key === "Escape" && this.arm.enabled) this.estop();
       else if (e.key === "Escape" && !$("welcome").hidden) this.showWelcome(false);
+      else if (e.key === "Escape" && !$("mythCard").hidden) this.hideMythCard();
       else if (this.view === "live" && !e.ctrlKey && !e.metaKey && !e.altKey
         && !(e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLSelectElement)) {
         const k = e.key.toLowerCase();
         if (k === "v") this.setDeck(this.world.viewMode !== "deck");
         else if (k === "f") this.toggleFullscreen();
         else if (k === "l") this.toggleLogbook();
+        else if (k === "m") this.setAmbience(!this.soundOn);
+        else if (this.world.lookKey(e.code, true)) e.preventDefault();
       }
     });
+    window.addEventListener("keyup", e => { this.world.lookKey(e.code, false); });
+    document.addEventListener("visibilitychange", () => this.ambience.pause(document.hidden));
     document.addEventListener("fullscreenchange", () => { $("fsBtn").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen"; });
   }
 
@@ -342,6 +355,7 @@ class App {
     $("voyStart").hidden = true;
     store.set("voyageBegun", true);
     this.engine.resetCalibration(); this.world.clearStrata(); this.marker("recalibrate", "voyage");
+    if (store.get("sound", true)) this.setAmbience(true);   // this click is the gesture that lets audio start
     $("liveViewport").focus?.();
   }
   setDeck(on: boolean) {
@@ -426,6 +440,33 @@ class App {
       store.set("yokeTrace", t);
       this.showErr("yokeErr", "");
     } catch (err) { this.showErr("yokeErr", `Couldn't load the trace: ${(err as Error).message}`); }
+  }
+
+  /** The card for a tapped landmark: what it is, its tradition, a source, and how to light it. */
+  showMythCard(L: Landmark) {
+    const c = this.world.landmarkCard(L);
+    const TRAD: Record<string, string> = { greek: "Greek", polynesian: "Polynesian", celtic: "Celtic", norse: "Norse", egyptian: "Egyptian", japanese: "Japanese",
+      chinese: "Chinese", hindu: "Hindu", aztec: "Aztec", mesopotamian: "Mesopotamian", inuit: "Inuit", slavic: "Slavic" };
+    $("mythKicker").textContent = `${TRAD[c.culture] ?? c.culture} · ${c.lit ? "lantern lit" : "unlit"}`;
+    $("mythTitle").textContent = c.name;
+    $("mythText").textContent = c.text;
+    $("mythRef").textContent = `Source: ${c.ref}`;
+    $("mythHint").textContent = c.lit ? "Its fire burns in your logbook." : "Sail close, then focus to kindle the lantern and relax to send the flame.";
+    $("mythCard").hidden = false;
+    this.marker("landmark_card", { key: L.key, kind: L.kind });
+  }
+  hideMythCard() { $("mythCard").hidden = true; }
+
+  get soundOn(): boolean { return this.ambience.running && store.get("sound", true); }
+
+  /** The voyage soundscape on or off; must run from a click or key press (browsers start audio only then). */
+  setAmbience(on: boolean) {
+    store.set("sound", on);
+    try {
+      if (on) { this.ambience.start(); this.ambience.muted = false; }
+      else this.ambience.muted = true;
+    } catch { /* no Web Audio: the button stays off */ }
+    $("soundBtn").setAttribute("aria-pressed", String(this.soundOn));
   }
 
   exportLogbook() {
@@ -544,9 +585,17 @@ class App {
             h("button", { class: "btn small", id: "viewBtn", title: "Stand on the deck and look around, or follow the ship (V)", onclick: () => this.setDeck(this.world.viewMode !== "deck") }, "Deck view"),
             h("button", { class: "btn small", id: "sideBtn", "aria-pressed": "false", onclick: () => this.setSidePanel(!document.body.classList.contains("side-open")) }, "Mood panel"),
             h("button", { class: "btn small", id: "logBtn", "aria-expanded": "false", "aria-controls": "logbook", onclick: () => this.toggleLogbook() }, "Logbook"),
+            h("button", { class: "btn small", id: "soundBtn", "aria-pressed": "false", title: "Sea, wind and bells (M)", onclick: () => this.setAmbience(!this.soundOn) }, "Sound"),
             h("button", { class: "btn small", id: "fsBtn", title: "Full screen (F)", onclick: () => this.toggleFullscreen() }, "Full screen"),
             h("button", { class: "btn small", id: "vrBtn", hidden: true, title: "Stand on the deck in a VR headset (Meta Quest browser)", onclick: () => void this.toggleVR() }, "Enter VR"),
             h("button", { class: "btn small", id: "labBtn", title: "The full research app: headset setup, study, models, results", onclick: () => this.setVoyage(false) }, "Lab")),
+          h("section", { class: "myth-card", id: "mythCard", hidden: true, "aria-live": "polite", "aria-labelledby": "mythTitle" },
+            h("div", { class: "myth-kicker", id: "mythKicker" }, ""),
+            h("h3", { class: "myth-title", id: "mythTitle" }, ""),
+            h("p", { class: "myth-text", id: "mythText" }, ""),
+            h("p", { class: "myth-ref", id: "mythRef" }, ""),
+            h("p", { class: "myth-hint", id: "mythHint" }, ""),
+            h("button", { class: "myth-close", type: "button", "aria-label": "Close", onclick: () => this.hideMythCard() }, "×")),
           h("div", { class: "voy-start", id: "voyStart", hidden: true },
             h("div", { class: "voy-start-inner" },
               h("span", { class: "voy-kicker" }, "A neurofeedback voyage"),
@@ -556,6 +605,10 @@ class App {
                 h("button", { class: "voy-btn primary", type: "button", id: "voyBegin", onclick: () => this.voyageBegin() }, "Begin the voyage"),
                 h("button", { class: "voy-btn", type: "button", onclick: () => { this.setVoyage(false); this.go("setup"); } }, "Connect an Emotiv Insight"),
                 h("button", { class: "voy-btn", type: "button", id: "voyVR", hidden: true, onclick: () => { this.voyageBegin(); void this.toggleVR(); } }, "Begin in VR")),
+              h("ul", { class: "voy-keys", "aria-label": "Controls" },
+                h("li", {}, h("kbd", {}, "Drag"), " or ", h("kbd", {}, "← →"), " look around"),
+                h("li", {}, h("kbd", {}, "Tap"), " a monument for its story"),
+                h("li", {}, h("kbd", {}, "V"), " view ", h("kbd", {}, "M"), " sound ", h("kbd", {}, "L"), " logbook")),
               h("p", { class: "voy-foot" }, "Starts with a simulated EEG stream until a headset is connected. Research build: human study in progress."))),
           h("div", { class: "base-card", id: "baseCard", hidden: true },
             h("div", { class: "base-top" }, h("b", {}, "Resting baseline"), h("span", { class: "num", id: "baseTime" }, "")),
@@ -641,6 +694,9 @@ class App {
       h("label", { class: "check" }, h("input", { type: "checkbox", id: "worldMind", checked: store.get("worldMind", true), onchange: e => {
         this.world.interactive = (e.target as HTMLInputElement).checked; store.set("worldMind", this.world.interactive);
       } }), h("span", {}, "Brain control: focus steers clear of rocks, relaxing calms the sea (alpha rhythm; face ignored)")),
+      h("label", { class: "check" }, h("input", { type: "checkbox", id: "perfMode", checked: store.get("perfMode", false), onchange: e => {
+        this.world.performanceMode = (e.target as HTMLInputElement).checked; store.set("perfMode", this.world.performanceMode);
+      } }), h("span", {}, "Performance mode: lower resolution and a nearer horizon, for laptops on battery and older graphics")),
       h("details", { class: "more" }, h("summary", {}, "How the world is made"),
         h("p", { class: "note" }, "Each world is seeded from your resting brain signal, so no two are the same.")));
   }
@@ -2272,6 +2328,7 @@ class App {
       last = t;
       const decoded = this.engine.last ? { v: this.engine.last.v, a: this.engine.last.a } : null;
       const env = this.director.update(dt, decoded);
+      if (this.ambience.running) this.ambience.update(dt, this.world.audioState);
       this.world.target = env;
       this.sim.envState = env;
       const tgt = this.arm.update(dt, decoded);

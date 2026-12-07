@@ -11,6 +11,32 @@ export const CULTURES = ["greek", "polynesian", "celtic", "norse", "egyptian", "
 export type Culture = typeof CULTURES[number];
 export type LandmarkKind = "temple" | "pharos" | "oak" | "colossus" | "tholos" | "sphinx" | "ahu" | "marae" | "circle" | "stoneship" | "runestone" | "obelisk" | "pylon" | "torii" | "pagoda" | "shikhara" | "pyramid"
   | "ziggurat" | "stele" | "inuksuk" | "snowhouse" | "church" | "alatyr";
+/** What each landmark is, in a sentence or two, and where that comes from (shown on its card when tapped). */
+export const LANDMARK_INFO: Record<LandmarkKind, { text: string; ref: string }> = {
+  temple: { text: "A Greek temple was the god's house: a room for the cult statue inside a ring of columns. Sacrifice happened at an altar outside, in front of the entrance.", ref: "W. Burkert, Greek Religion (1985)" },
+  tholos: { text: "A round temple. The best known, in Athena Pronaia's sanctuary below Delphi, was built about 380–360 BC.", ref: "Pausanias, Description of Greece 10.8" },
+  colossus: { text: "A bronze Helios about 33 m tall, raised at Rhodes around 280 BC. An earthquake brought it down in 226 BC.", ref: "Pliny the Elder, Natural History 34.18" },
+  pharos: { text: "The lighthouse of Alexandria stood on the island of Pharos (about 280 BC). It was one of the Seven Wonders, and its name became the word for lighthouse in several languages.", ref: "Strabo, Geography 17.1.6" },
+  sphinx: { text: "The people of Naxos set a marble sphinx on a tall Ionic column at Delphi, about 560 BC.", ref: "Delphi Archaeological Museum" },
+  oak: { text: "At Dodona, the oracle of Zeus answered through the rustling leaves of a sacred oak.", ref: "Homer, Odyssey 14.327–328" },
+  ahu: { text: "On Rapa Nui, moai stand on stone platforms (ahu) with their backs to the sea, facing the villages they watched over.", ref: "UNESCO, Rapa Nui National Park" },
+  marae: { text: "A marae is cleared, stone-bounded sacred ground where Polynesian communities met the gods and each other. Taputapuātea on Ra'iātea was the centre of a voyaging network.", ref: "UNESCO, Taputapuātea (2017)" },
+  circle: { text: "Stone circles were raised in Britain and Ireland from about 3000 BC, long before the Celts. Many line up with the midsummer or midwinter sun.", ref: "English Heritage" },
+  stoneship: { text: "A ship setting: a grave outlined in standing stones in the shape of a ship, as at Lindholm Høje in Denmark.", ref: "National Museum of Denmark" },
+  runestone: { text: "Viking-age stones carved with runes, most raised in memory of the dead. Most date from the 11th century, many from Uppland in Sweden.", ref: "Swedish National Heritage Board" },
+  obelisk: { text: "A single shaft of granite tipped with a pyramidion. Obelisks were raised in pairs at temple gateways, sacred to the sun god Ra.", ref: "L. Habachi, The Obelisks of Egypt (1977)" },
+  pylon: { text: "The great gateway of an Egyptian temple. Its two towers echo the hieroglyph for the horizon, where the sun rises between two hills.", ref: "R. H. Wilkinson, The Complete Temples of Ancient Egypt (2000)" },
+  torii: { text: "A torii marks the way into a Shintō shrine's sacred ground. Itsukushima's stands in the sea and seems to float at high tide.", ref: "UNESCO, Itsukushima Shinto Shrine" },
+  pagoda: { text: "A tower that keeps relics, descended from the Indian stupa by way of China. It traditionally has an odd number of roofs.", ref: "Encyclopaedia Britannica, \"Pagoda\"" },
+  shikhara: { text: "The tower rising over a Hindu temple's sanctum, shaped after Mount Meru, the mountain at the centre of the cosmos.", ref: "G. Michell, The Hindu Temple (1977)" },
+  pyramid: { text: "Mesoamerican stepped pyramids carried temples on their summits. The Templo Mayor of Tenochtitlan held twin shrines to Huitzilopochtli and Tlāloc.", ref: "Museo del Templo Mayor" },
+  ziggurat: { text: "A stepped temple tower of Mesopotamia. The ziggurat of Ur was built for the moon god Nanna about 2100 BC.", ref: "British Museum" },
+  stele: { text: "Basalt steles carried laws and royal deeds. Hammurabi's, about 1754 BC, is the best known.", ref: "Musée du Louvre" },
+  inuksuk: { text: "Stone figures built by Inuit across the Arctic, marking routes, food caches and hunting places.", ref: "Inuit Heritage Trust" },
+  snowhouse: { text: "The iglu: a dome of snow blocks laid in a rising spiral, built by Inuit of the central Arctic on winter journeys.", ref: "Canadian Museum of History" },
+  church: { text: "A white-stone church of medieval Rus', like the Church of the Intercession on the Nerl (1165).", ref: "UNESCO, White Monuments of Vladimir and Suzdal" },
+  alatyr: { text: "In Slavic folklore, Alatyr is the white-burning stone at the centre of the world, on the island of Buyan.", ref: "A. Afanasyev, Poetic Views of the Slavs on Nature (1865–69)" },
+};
 const KINDS: Record<Culture, LandmarkKind[]> = {
   greek: ["temple", "temple", "tholos", "colossus", "pharos", "sphinx", "oak"],
   polynesian: ["ahu", "marae", "marae"],
@@ -80,6 +106,9 @@ export const WATER_Y = { voxel: -0.12, field: 0 };
 export type ChunkGeometry = {
   position: Float32Array; normal: Float32Array; color: Float32Array; extra: Float32Array; uv: Float32Array;
   index: Uint32Array | Uint16Array; features: number;
+  /** Index offset where the leaf cards begin: they are drawn last, with their own cut-out material, so the rest of
+   * the chunk's shader has no discard and the GPU can reject hidden pixels before shading them. */
+  cutout: number;
 };
 export type RGB = [number, number, number];
 
@@ -219,8 +248,8 @@ export class Terrain {
     const side = kind === "torii" ? 5.2 * size : kind === "ahu" ? 5 * size : 0;
     const c0 = Math.cos(L.rot), s0 = Math.sin(L.rot);
     L.kind = kind; L.culture = c;
-    // monuments tied to one real place keep it: the Colossus stood at Rhodes; the Sphinx column was a Naxian dedication
-    const place = kind === "colossus" ? "Rhodes" : kind === "sphinx" ? "Naxos" : isle;
+    // monuments tied to one real place keep it: the Colossus stood at Rhodes, the Sphinx column was a Naxian dedication, the oracle oak grew at Dodona
+    const place = kind === "colossus" ? "Rhodes" : kind === "sphinx" ? "Naxos" : kind === "oak" ? "Dodona" : isle;
     L.name = `${landmarkTitle(kind, L.ruined, xs => xs[Math.floor(ihash(rx, rz, s + 8) * xs.length)])}, ${place}`;
     L.beacon = [L.x + off * c0 - side * s0, L.y + up[kind], L.z + off * s0 + side * c0];
   }
@@ -425,10 +454,12 @@ class MB {
     }
   }
   finish(features: number): ChunkGeometry {
-    const nv = this.p.length / 3;
+    const nv = this.p.length / 3, I = this.i, solid: number[] = [], leaf: number[] = [];
+    for (let k = 0; k < I.length; k += 3) (this.e[I[k] * 2] === 6 ? leaf : solid).push(I[k], I[k + 1], I[k + 2]);
+    const order = solid.concat(leaf);
     return {
       position: Float32Array.from(this.p), normal: Float32Array.from(this.n), color: Float32Array.from(this.c), extra: Float32Array.from(this.e),
-      uv: Float32Array.from(this.u), index: nv > 65535 ? Uint32Array.from(this.i) : Uint16Array.from(this.i), features,
+      uv: Float32Array.from(this.u), index: nv > 65535 ? Uint32Array.from(order) : Uint16Array.from(order), features, cutout: solid.length,
     };
   }
 }

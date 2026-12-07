@@ -530,3 +530,30 @@ body.voyage .voy-start[hidden] { display: none; }
   .voy-start-inner { padding: 0 22px 40px; }
   body.voyage .stage-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
 }
+
+/* landmark card: tap a monument to read what it is and where that comes from */
+.myth-card { position: absolute; left: 22px; bottom: 92px; z-index: 4; width: min(380px, calc(100% - 44px)); padding: 18px 20px 16px;
+  border-radius: 16px; background: rgba(9, 12, 17, .78); border: 1px solid rgba(255, 255, 255, .12); color: #f4f1ea;
+  backdrop-filter: blur(14px) saturate(1.2); -webkit-backdrop-filter: blur(14px) saturate(1.2); box-shadow: 0 18px 50px rgba(0, 0, 0, .35);
+  animation: myth-in .35s cubic-bezier(.2, .8, .2, 1); }
+.myth-card[hidden] { display: none; }
+@keyframes myth-in { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .myth-card { animation: none; } }
+.myth-kicker { font: 600 10.5px var(--font-sans); letter-spacing: .18em; text-transform: uppercase; color: #ffd58a; }
+.myth-title { margin: 6px 28px 8px 0; font: 600 21px/1.2 var(--font-display); }
+.myth-text { margin: 0; font: 400 14.5px/1.55 var(--font-sans); color: rgba(244, 241, 234, .9); }
+.myth-ref { margin: 10px 0 0; font: italic 12px/1.4 var(--font-sans); color: rgba(244, 241, 234, .6); }
+.myth-hint { margin: 10px 0 0; padding-top: 10px; border-top: 1px solid rgba(255, 255, 255, .1); font: 500 12.5px/1.45 var(--font-sans); color: #9fd8cf; }
+.myth-close { position: absolute; top: 10px; right: 12px; width: 30px; height: 30px; border-radius: 999px; border: 0; cursor: pointer;
+  background: rgba(255, 255, 255, .08); color: #f4f1ea; font: 400 19px/1 var(--font-sans); }
+.myth-close:hover { background: rgba(255, 255, 255, .16); }
+.myth-close:focus-visible { outline: 2px solid #ffd58a; outline-offset: 2px; }
+@media (max-width: 700px) { .myth-card { left: 12px; right: 12px; width: auto; bottom: 86px; } }
+
+.voy-keys { list-style: none; margin: 4px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 18px; font: 500 12.5px var(--font-sans); color: rgba(244, 241, 234, .72); }
+.voy-keys kbd { display: inline-block; min-width: 18px; padding: 2px 7px; border-radius: 6px; border: 1px solid rgba(244, 241, 234, .28);
+  font: 600 11.5px var(--font-sans); color: #f4f1ea; text-align: center; }
+/* a soft vignette over the sea: the eye settles in the middle of the view */
+body.voyage .stage::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
+  background: radial-gradient(ellipse 85% 80% at 50% 48%, rgba(0, 0, 0, 0) 58%, rgba(3, 6, 10, .32) 100%); }
+body.voyage .stage-tools, body.voyage .base-card { z-index: 3; }

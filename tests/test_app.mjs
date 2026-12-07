@@ -748,4 +748,38 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
   }
 }
 
+// ---------------------------------------------------------------- voyage: wake strips, yoked-sham traces, creatures
+{
+  const { Ribbon } = require(join(D, "wake.cjs"));
+  const r = new Ribbon(10, undefined, 0.5, 0.3, 1, 7);   // three's default material
+  for (let i = 0; i < 50; i++) r.push(i, 0, i * 0.09, 0, 1, 1);   // far more samples than slots, all still alive
+  r.update(50 * 0.09, 0, { x: 50, z: 0 }, 0);                       // plus the live head point
+  const g = r.mesh.geometry, pos = g.attributes.position.array;
+  assert.ok(g.drawRange.count > 0 && g.drawRange.count <= (10 - 1) * 6, `wake draws within its buffer (${g.drawRange.count})`);
+  assert.ok(Array.from(pos).every(Number.isFinite), "wake positions are finite");
+  r.update(100, 0, null, 0);
+  assert.equal(g.drawRange.count, 0, "old samples fade out");
+
+  const Y = require(join(D, "yoke.cjs"));
+  const s = { v: 2, a: -0.3, cmd: "focus", lvl: 9, st: "stress", live: true, calm: 1.5 };
+  const t = Y.parseTrace({ kind: "emotif-yoke", version: 1, hop: 0.25, recorded: "x", samples: Array(12).fill(s) });
+  assert.ok(t.samples[0].v === 1 && t.samples[0].lvl === 3 && t.samples[0].calm === 1, "trace values clamped");
+  for (const bad of [null, { kind: "other" }, { kind: "emotif-yoke", version: 1, hop: 0.25, samples: [s] }, { kind: "emotif-yoke", version: 1, hop: 0.25, samples: Array(12).fill({ ...s, cmd: "jump" }) }])
+    assert.throws(() => Y.parseTrace(bad), undefined, "bad trace refused");
+  const yk = new Y.Yoke(0.25);
+  assert.equal(yk.snapshot(), null, "nothing recorded yet");
+  for (let i = 0; i < 9; i++) yk.record({ ...s, v: i / 10, calm: null });
+  yk.load(yk.snapshot());
+  const first = yk.next();
+  for (let i = 0; i < 8; i++) yk.next();
+  assert.ok(first.v === 0 && yk.next().v === 0, "replay loops back to the start of the trace");
+
+  const C = require(join(D, "creatures.cjs"));
+  for (const [name, geo] of [["dolphin", C.dolphinGeometry()], ["whale", C.whaleGeometry()]]) {
+    const p = geo.attributes.position, c = geo.attributes.color;
+    assert.ok(p.count > 100 && c.count === p.count && Array.from(p.array).every(Number.isFinite), `${name} geometry`);
+  }
+  console.log("voyage OK: wake stays in its buffer, yoke traces validated and replayed, creature geometry sound");
+}
+
 console.log("all app tests passed");

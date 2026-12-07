@@ -209,6 +209,8 @@ GAMEEMO gives every person the same four games, each with one fixed label (a 2×
 | Arousal | MLP | 0.798 [0.778, 0.818], 6e-22 | 0.512 [0.475, 0.549], 0.55 | yes (0.027) |
 | Arousal | Gradient-boosted trees | 0.756 [0.734, 0.777], 6e-19 | 0.488 [0.453, 0.523], 0.52 | yes (0.024) |
 
+**Permutation test** (`research/cross_game_perm.py`, deployed logistic regression, 200 shuffles of the labels within each person, same cross-game evaluation): valence cross-game AUC 0.497 against a shuffled-label null of 0.499 [0.490, 0.512], p = 0.58; arousal 0.502 against 0.500 [0.488, 0.513], p = 0.71. Trained on the real labels, the decoder does no better on unseen games than one trained on noise.
+
 Every within-game lower bound (≥ 0.575) is above every cross-game upper bound (≤ 0.549). No cross-game AUC differs from chance. Equivalence holds for 5 of 6 uncorrected and 2 of 6 after Holm correction; the valence trees miss it because their interval reaches *below* chance (0.440), not above.
 
 - **Every decoder falls to chance across games.** On GAMEEMO, "emotion" decoding out-of-person is game recognition, for linear and nonlinear models alike, even after the face is removed. This is the block-design confound described for EEG image decoding by Li et al. (2021), here shown for consumer-EEG emotion.
