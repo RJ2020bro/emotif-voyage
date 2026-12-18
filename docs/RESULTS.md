@@ -322,4 +322,4 @@ Latency: ASR look-ahead 313 ms, then a 2 s window updated every 0.25 s. These fo
 | Bundled models (Muse, GAMEEMO standard, graph and brain-only): Python vs app probabilities | ≤ 1e-9 |
 | Face indices (eye, jaw) and regional pooling: Python vs app at 128 / 250 / 256 Hz | ≤ 2e-15 |
 | Brain vs face, live: simulated jaw clench in the browser | brain-only output moves less than the standard decoder's (`tests/test_browser.py`) |
-| Test suites (`./run_tests.sh`) | 7, all pass |
+| Test suites (`./run_tests.sh`) | 9, all pass |
