@@ -213,12 +213,50 @@ GAMEEMO gives every person the same four games, each with one fixed label (a 2×
 
 Every within-game lower bound (≥ 0.575) is above every cross-game upper bound (≤ 0.549). No cross-game AUC differs from chance. Equivalence holds for 5 of 6 uncorrected and 2 of 6 after Holm correction; the valence trees miss it because their interval reaches *below* chance (0.440), not above.
 
-- **Every decoder falls to chance across games.** On GAMEEMO, "emotion" decoding out-of-person is game recognition, for linear and nonlinear models alike, even after the face is removed. This is the block-design confound described for EEG image decoding by Li et al. (2021), here shown for consumer-EEG emotion.
+- **Every band-power decoder falls to chance across games** (covariance features are the exception for arousal; see 3h). On GAMEEMO, "emotion" decoding out-of-person is game recognition, for linear and nonlinear models alike, even after the face is removed. This is the block-design confound described for EEG image decoding by Li et al. (2021), here shown for consumer-EEG emotion.
 - **Bigger models look better and are worse.** A model search over the full 4-game LOSO (`model_search.py`) found an MLP at 0.667 valence (face R² 0.057) against 0.569 for the deployed logistic regression, but the cross-game test shows the gain is better game recognition. Removing each recording's mean drops the linear models to exactly 0.500 while trees still score 0.684, consistent with game-specific dynamics rather than a sustained state. No model was deployed from this search.
 - **What this means for Emotif:** the shipped GAMEEMO decoder can't be claimed to read emotion; it is a demonstration. The defensible path is per-person calibration validated across *different tasks for the same state*. The app's personal-state model already holds out one whole task block at a time with a permutation test (`app/src/states.ts`), which is exactly this test when each state is calibrated with different tasks, as in Session 1 of the study.
 - **What this means for the field:** consumer-EEG emotion benchmarks with one fixed stimulus per label can't separate emotion from stimulus. A cross-stimulus split should be the minimum standard.
 
 Limits: one dataset; four games, so each cross-game test has one game per class; brain-only features only (the face-inclusive decoders were not re-tested here); equivalence is shown for most but not all models after correction, so the claim is "no transfer above chance, bounded at AUC ≤ 0.55", not "exactly chance".
+
+## 3h. Covariance decoder with per-person re-centring (`research/riemann_align.py`, `research/riemann_perm.py` → `results/riemann_align/`)
+
+Exploratory, run after 3g. Features: spatial covariance of 2 s windows in theta (4–8 Hz), alpha (8–13 Hz) and beta (13–30 Hz), shrunk 5 % toward the identity and mapped to the Riemannian tangent space (Barachant et al. 2012). *Global*: one reference covariance from the training people. *Re-centred*: each person referred to their own mean covariance (Zanini et al. 2018), computed without labels. Causal filters, the 200 µV gate (no ASR), logistic regression (C 0.05), the same leave-one-person-out cross-game splits as 3g. *Brain-only*: every window's eye and jaw indices per electrode (and their squares) regressed out of the features with ridge fitted on the training people. AUC averaged per person over both split directions; 95 % bootstrap CI over the 28 people.
+
+| Target | Features | Same games, new people | Other games, new people [95 % CI] | Own games → own other games | Face R² of output |
+|---|---|---|---|---|---|
+| Valence | global | 0.764 | 0.527 [0.479, 0.574] | 0.573 | 0.19 |
+| Valence | re-centred | 0.761 | 0.485 [0.435, 0.537] | 0.567 | 0.19 |
+| Valence | re-centred, theta + alpha | 0.689 | 0.546 [0.520, 0.572] | 0.541 | 0.11 |
+| Valence | re-centred, brain-only | 0.722 | 0.552 [0.510, 0.594] | 0.510 | 0.04 |
+| Valence | face indices only | 0.613 | 0.438 [0.389, 0.487] | 0.530 | 0.86 |
+| Arousal | global | 0.819 | 0.634 [0.596, 0.670] | 0.797 | 0.30 |
+| Arousal | re-centred | 0.834 | 0.640 [0.596, 0.684] | 0.805 | 0.28 |
+| Arousal | re-centred, theta + alpha | 0.765 | 0.646 [0.585, 0.703] | 0.760 | 0.21 |
+| Arousal | re-centred, brain-only | 0.765 | 0.628 [0.575, 0.680] | 0.553 | 0.05 |
+| Arousal | face indices only | 0.664 | 0.475 [0.420, 0.532] | 0.646 | 0.82 |
+
+**Permutation test** (re-centred brain-only arousal, labels shuffled among each person's windows, 200 shuffles, 2 s hop for speed): observed cross-game AUC 0.631 against a null of 0.500 [0.482, 0.517]; p = 0.005, the smallest 200 shuffles can give.
+
+- **Arousal transfers across games with covariance features.** All four covariance variants stay above chance on games the model never saw in new people (Holm-corrected over the 10 cross-game tests, p ≤ 0.0005), including the brain-only version (face share of output 5 %). The face indices alone do not transfer (0.475). The band-power decoders of 3g did not transfer.
+- **Valence barely does.** Only the theta + alpha variant passes Holm (0.546 [0.520, 0.572], p 0.016 corrected); it is small.
+- **Within a person, the transfer is mostly face.** Training on a person's own two games and testing on their other two gives arousal 0.80, but 0.55 once the face is removed, while the face indices alone reach 0.65.
+- **Two readings remain.** The signal is arousal, or something the two aroused games share (pace, visual motion, task demand). GAMEEMO can't separate them: each cross-game test still has one game per class. Replication needs several stimuli per label with self-ratings (FACED, DREAMER; `docs/DATASETS_NEXT.md`), with the variant fixed in advance. Five variants were tried here, so this is a hypothesis, not a result.
+- **Insight stress: nothing reliable.** Without ASR the 200 µV gate left both recordings for only 9 of 17 people; no variant's CI excludes chance (best: theta + alpha 0.655 [0.496, 0.803]). Rerun with ASR before the gate.
+
+## 3i. Synthetic EEG fitted to real recordings (`emotif/synth.py`, `research/synth_realism.py` → `results/synth_realism/`)
+
+SYNTHETIC: nothing here is a measurement of a brain. The generator is fitted per person to real Emotiv Insight recordings (the 34 stress-dataset recordings): each electrode's 1/f background, high-frequency floor, alpha and beta peaks (spectral fit error 0.12–0.15 log10 units), how bursty alpha is, inter-electrode correlation, blink rate, size and spread, and the share of windows spoiled by large non-brain transients. New participants are drawn from the spread of those parameters across real people.
+
+**Realism test.** A gradient-boosted classifier tries to tell real 2 s windows from synthetic ones (log band power per electrode, inter-electrode correlations, frontal slow peak-to-peak; 5-fold split by recording). The generator is fitted on half of the people and judged against the other half, then swapped.
+
+| Generator | AUC real vs synthetic (0.5 = indistinguishable) | Median feature difference (SD) |
+|---|---|---|
+| App's hand-set simulator (`scripts/synth_insight.py`) | 1.00 | 1.75 |
+| Fitted generator | 0.91 | 0.51 |
+
+The largest remaining differences are 13–45 Hz power at T7 and T8, where real recordings carry intermittent jaw-muscle activity the generator doesn't model yet. Uses: pipeline tests, artifact and face-removal ground truth, power analyses. Not used to train or evaluate emotion decoders. Tested in `tests/test_synth.py`.
 
 ## 4. Models (`train.py`, `research/benchmark.py` → `results/muse_mental/`)
 

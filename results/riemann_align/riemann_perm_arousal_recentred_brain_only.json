@@ -1,0 +1,14 @@
+{
+ "variant": "recentred_brain_only",
+ "target": "arousal",
+ "hop_s": 2.0,
+ "observed_auc": 0.6313045009663695,
+ "perms": 200,
+ "null_mean": 0.49985230791441976,
+ "null_95": [
+  0.4820059020003359,
+  0.5165215821756197
+ ],
+ "p_two_sided": 0.004975124378109453,
+ "seconds": 902.4
+}

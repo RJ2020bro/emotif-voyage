@@ -484,6 +484,15 @@ body.ui-idle .readout { opacity: .45; }
 .logbook .lb-t { display: grid; }
 .logbook .lb-t small { color: #aab4bd; font-size: 11px; }
 .logbook .lb-list b { font: 600 14px var(--font-sans); color: #ffd58a; }
+.logbook .lb-voyage { display: grid; gap: 6px; padding-bottom: 8px; border-bottom: 1px solid rgba(255, 255, 255, .1); }
+.logbook .lb-voyage[hidden] { display: none; }
+.logbook .lb-sub { display: flex; align-items: baseline; gap: 8px; font: 12px var(--font-sans); color: #c9d1d8; }
+.logbook .lb-sub b { font: 600 13px var(--font-sans); color: #eef2f5; }
+.logbook .lb-strip svg { display: block; border-radius: 4px; }
+.logbook .lb-legend { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 12px; font: 12px var(--font-sans); color: #dfe5ea; }
+.logbook .lb-legend li { display: flex; align-items: center; gap: 5px; }
+.logbook .lb-legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+.logbook .lb-legend small { color: #9aa5ae; }
 body.ui-idle .logbook { opacity: 1; }
 
 /* ================================================================ Voyage: the immersive shell */
@@ -496,9 +505,9 @@ body.voyage .live { display: block; height: 100dvh; }
 body.voyage .stage { height: 100dvh; border: 0; border-radius: 0; background: #0b1016; }
 body.voyage #labBtn { display: inline-flex; }
 body.voyage .voy-brand { display: flex; position: absolute; left: 18px; top: 16px; z-index: 3; align-items: baseline; gap: 12px; color: #f4f1ea;
-  text-shadow: 0 1px 12px rgba(0, 0, 0, .45); pointer-events: none; }
+  text-shadow: 0 1px 2px rgba(0, 0, 0, .35), 0 1px 14px rgba(0, 0, 0, .5); pointer-events: none; }
 .voy-mark { font: 600 19px var(--font-display); letter-spacing: .2em; }
-.voy-sea { font: 500 12.5px var(--font-sans); letter-spacing: .04em; color: rgba(244, 241, 234, .82); }
+.voy-sea { font: 500 13px var(--font-sans); letter-spacing: .04em; color: rgba(244, 241, 234, .9); }
 body.voyage .stage-tools { top: 14px; right: 14px; gap: 6px; }
 body.voyage .stage-tools .btn { border-radius: 999px; padding: 6px 13px; font: 500 12.5px var(--font-sans); letter-spacing: .01em;
   background: rgba(8, 11, 15, .42); border-color: rgba(255, 255, 255, .16); color: #f4f1ea; }
@@ -507,7 +516,10 @@ body.voyage .stage-tools .btn[aria-pressed="true"] { background: rgba(255, 213, 
 body.voyage .stage:has(.voy-start:not([hidden])) .base-card, body.voyage .stage:has(.voy-start:not([hidden])) .mind-hud,
 body.voyage .stage:has(.voy-start:not([hidden])) .stage-tools, body.voyage .stage:has(.voy-start:not([hidden])) .world-map { visibility: hidden; }
 body.voyage .mind-hud { bottom: 22px; }
-body.voyage.ui-idle .voy-brand { opacity: .55; transition: opacity .6s; }
+body.voyage.ui-idle .voy-brand { opacity: .8; transition: opacity .6s; }
+/* a soft scrim under the top bar keeps the name and the buttons legible on a bright sky */
+body.voyage .stage::before { content: ""; position: absolute; inset: 0 0 auto 0; height: 92px; z-index: 2; pointer-events: none;
+  background: linear-gradient(rgba(5, 8, 12, .38), rgba(5, 8, 12, 0)); }
 
 /* start screen: editorial, the sea behind it */
 body.voyage .voy-start { display: grid; position: absolute; inset: 0; z-index: 6; align-items: center;

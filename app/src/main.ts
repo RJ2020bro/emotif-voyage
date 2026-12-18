@@ -290,6 +290,7 @@ class App {
             h("span", { class: "pill rec", id: "stRec", hidden: true }, "Recording")),
           h("div", { class: "top-actions" },
             h("button", { class: "btn small", id: "welcomeBtn", onclick: () => this.showWelcome(true) }, "Start here"),
+            h("button", { class: "btn small primary", id: "voyageBtn", title: "Emotif Voyage: the full-screen neurofeedback voyage (360° and VR)", onclick: () => this.setVoyage(true) }, "Voyage"),
             h("button", { class: "btn small", id: "demoBtn", onclick: () => this.toggleDemo(), title: "Self-running demo for an exhibit booth" }, "Booth demo"),
             h("button", { class: "estop", id: "estopTop", hidden: true, onclick: () => this.estop(), title: "Emergency stop (Esc)" }, "STOP ARM"),
             h("button", { class: "icon-btn", id: "themeBtn", "aria-label": "Switch theme", onclick: () => this.toggleTheme() }))),
@@ -376,6 +377,7 @@ class App {
   renderLogbook() {
     const S = this.world.stages, list = $("lbList"), chart = $("lbChart");
     list.replaceChildren();
+    this.renderVoyageChart();
     if (!S.length) {
       $("lbSummary").textContent = "No storms cleared yet";
       chart.replaceChildren(h("p", { class: "lb-empty" }, "When a storm holds the ship, settle your mind until the gate opens. Each one you clear is logged here."));
@@ -403,6 +405,29 @@ class App {
         h("span", { class: "lb-t" }, s.title, h("small", {}, `${STATE_LABEL[s.realm as keyof typeof STATE_LABEL] ?? s.realm} · level ${s.level}${s.breath ? " · breathing guide" : ""}`)),
         h("b", {}, `${s.seconds} s`)));
     }
+  }
+  /** The voyage as a strip of chapters in time order (each lasts until the next begins), with a dot for every
+   * stage cleared, and the share of time spent in each state. */
+  renderVoyageChart() {
+    const box = $("lbVoyage"), C = this.world.chapterLog, now = this.world.clock, S = this.world.stages;
+    if (!C.length || now - C[0].t < 1) { box.replaceChildren(); box.hidden = true; return; }
+    box.hidden = false;
+    const COL: Record<string, string> = { calm: "#5fc7c0", stress: "#8f9cab", anxiety: "#c3c9ce", anger: "#d0643f", low_mood: "#8587a3", drowsy: "#4d5aa8" };
+    const t0 = C[0].t, span = Math.max(1, now - t0), W = 300, H = 34, x = (t: number) => ((t - t0) / span) * W;
+    const share: Record<string, number> = {};
+    const segs = C.map((c, i) => {
+      const end = i + 1 < C.length ? C[i + 1].t : now;
+      share[c.realm] = (share[c.realm] ?? 0) + (end - c.t);
+      return `<rect x="${x(c.t).toFixed(1)}" y="6" width="${Math.max(1, x(end) - x(c.t)).toFixed(1)}" height="14" fill="${COL[c.realm] ?? "#667"}"><title>${c.title} (${STATE_LABEL[c.realm as keyof typeof STATE_LABEL] ?? c.realm})</title></rect>`;
+    }).join("");
+    const dots = S.filter(s => s.t >= t0).map(s => `<circle cx="${x(s.t).toFixed(1)}" cy="27" r="3" fill="#ffd58a"><title>${s.title}: cleared in ${s.seconds} s</title></circle>`).join("");
+    const mins = (s: number) => (s >= 90 ? `${Math.round(s / 60)} min` : `${Math.round(s)} s`);
+    const legend = Object.entries(share).sort((a, b) => b[1] - a[1]).map(([r, sec]) =>
+      h("li", {}, h("i", { style: `background:${COL[r] ?? "#667"}` }), `${STATE_LABEL[r as keyof typeof STATE_LABEL] ?? r} ${Math.round((100 * sec) / span)} %`, h("small", {}, mins(sec))));
+    box.replaceChildren(
+      h("div", { class: "lb-sub" }, h("b", {}, "Your voyage"), h("span", {}, `${C.length} ${C.length === 1 ? "chapter" : "chapters"} · ${mins(span)}`)),
+      Object.assign(h("div", { class: "lb-strip" }), { innerHTML: `<svg viewBox="0 0 ${W} ${H}" width="100%" role="img" aria-label="Chapters of the voyage in time order; dots mark storms cleared">${segs}${dots}</svg>` }),
+      h("ul", { class: "lb-legend" }, ...legend));
   }
   /** Switches the world to the stored trace (or this session's recording); false when there is nothing to replay. */
   startYoke(): boolean {
@@ -567,6 +592,7 @@ class App {
             h("div", { class: "lb-head" }, h("b", {}, "Logbook"), h("span", { id: "lbSummary" }, ""),
               h("button", { class: "btn small", id: "lbCsv", onclick: () => this.exportLogbook() }, "CSV"),
               h("button", { class: "btn small", "aria-label": "Close logbook", onclick: () => this.toggleLogbook(false) }, "×")),
+            h("div", { class: "lb-voyage", id: "lbVoyage", hidden: true }),
             h("div", { id: "lbChart" }),
             h("ol", { class: "lb-list", id: "lbList" })),
           h("div", { class: "mind-hud", id: "mindHud", hidden: true, role: "status" },

@@ -270,7 +270,8 @@ varying vec3 vDir;
 void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); gl_Position.z = gl_Position.w; }`;
 const SKY_FS = /* glsl */`
 uniform vec3 uTop, uHorizon, uSunDir, uSunColor, uAccent;
-uniform float uNight, uNeon, uCloud, uCloudT, uStorm, uSkyRot, uSkyOn;
+uniform float uNight, uNeon, uCloud, uCloudT, uStorm, uSkyRot, uSkyOn, uSkyMix, uMoonOn, uMetT;
+uniform vec3 uMoonDir, uMetA, uMetB;
 uniform sampler2D tSky;
 varying vec3 vDir;
 ${GRADE}
@@ -286,6 +287,11 @@ vec3 naturalSky(vec3 d) {
     vec2 gx = dFdx(uv), gy = dFdy(uv), gxw = dFdx(uw), gyw = dFdy(uw);
     if (abs(gxw.x) + abs(gyw.x) < abs(gx.x) + abs(gy.x)) { gx = gxw; gy = gyw; }
     vec3 photo = textureGrad(tSky, uv, gx, gy).rgb;
+    if (uSkyMix > 0.001) {                        // the realm regrades the photo: its own sky colours, the photo's cloud shapes
+      float pl = dot(photo, vec3(0.2126, 0.7152, 0.0722));
+      vec3 grad = mix(uHorizon, uTop, pow(clamp(h, 0.0, 1.0), 0.45));
+      photo = mix(photo, grad * (0.45 + 1.1 * pl), uSkyMix);
+    }
     col = mix(uHorizon, photo, smoothstep(0.015, 0.09, h));
   } else col += uSunColor * (0.22 * pow(mu, 6.0) + 0.5 * pow(mu, 48.0));
   col = mix(col, uHorizon * 0.8, smoothstep(0.0, -0.25, h));
@@ -298,6 +304,7 @@ vec3 naturalSky(vec3 d) {
     float m = smoothstep(1.0 - cov - 0.08, 1.0 - cov + 0.32, c) * smoothstep(0.0, 0.18, h);
     float thick = smoothstep(0.45, 0.95, c);
     vec3 lit = mix(vec3(1.0), uHorizon, 0.25) * (0.75 + 0.25 * uSunDir.y) + uSunColor * 0.35 * pow(mu, 3.0);
+    lit = mix(lit, uHorizon * 0.7 + uTop * 0.5, uSkyMix * 0.7) * mix(1.0, 0.6, uStorm);   // a realm's clouds take its light
     vec3 cloud = mix(lit, lit * mix(0.55, 0.28, uStorm), thick);
     col = mix(col, cloud, m * 0.92);
   }
@@ -307,8 +314,19 @@ void main() {
   vec3 d = normalize(vDir);
   float h = d.y;
   if (uNatural > 0.5) {
-    vec3 c = naturalSky(d);
+    vec3 c = naturalSky(d) * mix(1.0, 0.5, uSkyMix * uNight);   // a night realm is night, whatever the photo
     if (uNight > 0.0) { vec3 cc = floor(d * 220.0); c += vec3(step(0.9975, h13(cc)) * smoothstep(0.0, 0.15, h) * uNight * (1.0 - uCloud)); }
+    if (uMoonOn > 0.001) {                        // the moon, a soft halo round it, dimmed by cloud
+      float md = max(dot(d, uMoonDir), 0.0), clear = 1.0 - 0.75 * clamp(uCloud, 0.0, 1.0);
+      float disc = smoothstep(0.99955, 0.99972, md), mare = 0.82 + 0.18 * vn(d.xy * 900.0);
+      c += uMoonOn * clear * (vec3(0.93, 0.95, 1.0) * disc * 1.5 * mare + vec3(0.45, 0.55, 0.8) * (pow(md, 900.0) * 0.35 + pow(md, 40.0) * 0.05));
+    }
+    if (uMetT > 0.0 && uMetT < 1.0) {             // a shooting star: a short streak crossing the night sky
+      vec3 hd = normalize(mix(uMetA, uMetB, uMetT)), tl = normalize(mix(uMetA, uMetB, max(0.0, uMetT - 0.22)));
+      vec3 ab = hd - tl; float s = clamp(dot(d - tl, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
+      float dist = length(d - (tl + ab * s));
+      c += vec3(0.9, 0.95, 1.0) * smoothstep(0.0022, 0.0, dist) * s * s * sin(3.14159 * uMetT) * uNight * (1.0 - uCloud);
+    }
     gl_FragColor = vec4(aces(grade(c) * 1.05), 1.0);
     #include <colorspace_fragment>
     return;
@@ -360,6 +378,9 @@ export function moodWeather(v: number, a: number): WType {
 }
 
 const MAP_SPAN = 320;     // world units across the chart
+/** Where the moon hangs on a night sea (low, so its path lies across the water ahead of a ship sailing out). */
+const MOON_DIR = new THREE.Vector3(0.55, 0.3, -0.78).normalize();
+const MOON_COL = new THREE.Color(0.42, 0.5, 0.72);
 
 /** The six personal states each turn the voyage into a chapter of its own: a realm with its own sky, sea and weather. */
 export type RealmName = "calm" | "stress" | "anxiety" | "anger" | "low_mood" | "drowsy";
@@ -572,7 +593,8 @@ export class World {
     uWater: { value: new THREE.Color() }, uSky: { value: new THREE.Color() },
     uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uNight: { value: 0 },
     uNatural: { value: 1 }, uSnow: { value: 1e4 }, uCloud: { value: 0.3 }, uCloudT: { value: 0 }, uStorm: { value: 0 },
-    uSkyRot: { value: 0 }, uSkyOn: { value: 0 }, uWaterY: { value: 0 }, uFoam: { value: 0 }, uFar: { value: 60 }, uSink: { value: 0 }, uEmerge: { value: 1 },
+    uSkyRot: { value: 0 }, uSkyOn: { value: 0 }, uSkyMix: { value: 0 }, uMoonOn: { value: 0 }, uMoonDir: { value: MOON_DIR.clone() },
+    uMetT: { value: -1 }, uMetA: { value: new THREE.Vector3(0, 1, 0) }, uMetB: { value: new THREE.Vector3(0, 1, 0) }, uWaterY: { value: 0 }, uFoam: { value: 0 }, uFar: { value: 60 }, uSink: { value: 0 }, uEmerge: { value: 1 },
     tGrass: { value: blankTexture() }, tGrassN: { value: flatNormal() }, tRock: { value: blankTexture() }, tRockN: { value: flatNormal() },
     tDirt: { value: blankTexture() }, tSand: { value: blankTexture() }, tBark: { value: blankTexture() }, tLeaves: { value: blankTexture() },
     tSky: { value: blankTexture() },
@@ -867,8 +889,10 @@ export class World {
   /** Stand the rig on the foredeck just ahead of the sail, facing forward: the bow and both rails sit in the lower
    * field of view and the sail fills the view behind. The ship carries you; your head looks around. */
   private placeRig() {
-    const h = this.heading, back = 1.2;   // ship-local x: the sail at 0.45, the mast at 0.3, the stem at 3.4
-    this.rig.position.set(this.pos.x + Math.cos(h) * back, this.terrain.waterY + 0.3 + (this.ship.position.y - this.terrain.waterY) * 0.3, this.pos.z + Math.sin(h) * back);
+    // ship-local x: the sail at 0.45, the mast at 0.3, the stem at 3.4; stand a little to starboard of the
+    // centreline, so the forestay and the stem sit to one side of the view instead of splitting it
+    const h = this.heading, back = 1.2, side = 0.42;
+    this.rig.position.set(this.pos.x + Math.cos(h) * back - Math.sin(h) * side, this.terrain.waterY + 0.3 + (this.ship.position.y - this.terrain.waterY) * 0.3, this.pos.z + Math.sin(h) * back + Math.cos(h) * side);
     this.rig.rotation.set(0, -h - Math.PI / 2, 0);   // the rig's forward (-z) along the ship's heading
     this.rig.updateMatrixWorld();
   }
@@ -1281,12 +1305,13 @@ export class World {
 
   /** The lantern's light on the deck and sails (always in the scene, so adding it never recompiles a material),
    * the foam wake (a stern trail and the two arms of the bow wave) and spray thrown up at the bow. */
+  private foamMat: THREE.MeshBasicMaterial | null = null;
   private buildWake() {
     this.lanternLight = new THREE.PointLight(0xffc46b, 0, 12, 1.5);
     this.lanternLight.position.set(0.3, MAST + 0.35, 0);
     this.ship.add(this.lanternLight);
     this.foamTex = foamTexture();
-    const foam = new THREE.MeshBasicMaterial({ map: this.foamTex, vertexColors: true, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide,
+    const foam = this.foamMat = new THREE.MeshBasicMaterial({ map: this.foamTex, vertexColors: true, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide,
       color: this.foamTex ? 0xffffff : 0xe8eef2, opacity: this.foamTex ? 0.9 : 0.35 });
     this.wakes = [new Ribbon(70, foam, 0.55, 0.35, 0, 7), new Ribbon(30, foam, 0.25, 0.25, 1.1, 2.6), new Ribbon(30, foam, 0.25, 0.25, 1.1, 2.6)];
     for (const r of this.wakes) { r.mesh.renderOrder = 2; this.scene.add(r.mesh); }
@@ -1800,7 +1825,7 @@ export class World {
     }
     this.updateRealm(dt);
     const R = this.realmName ? REALMS[this.realmName] : null, rw = R ? this.realmW * (0.4 + 0.6 * m) : 0;
-    if (R) { top.lerp(new THREE.Color(this.myth?.sky ?? R.sky), 0.75 * rw); hor.lerp(new THREE.Color(this.myth?.hor ?? R.hor), 0.75 * rw); }
+    if (R) { top.lerp(new THREE.Color(this.myth?.sky ?? R.sky), 0.9 * rw); hor.lerp(new THREE.Color(this.myth?.hor ?? R.hor), 0.85 * rw); }
     U.uTop.value.copy(top);
     U.uHorizon.value.copy(hor);
     U.uFogColor.value.copy(hor);
@@ -1855,7 +1880,17 @@ export class World {
       U.uWater.value.lerp(new THREE.Color(this.myth?.water ?? R.water), 0.8 * rw);
       U.uNight.value = Math.max(U.uNight.value, R.night * rw);
       U.uSunColor.value.multiplyScalar(mixv(1, R.bright));
+      const nk = R.night * rw;   // a night sea is lit by the moon: its light and its path on the water
+      if (nk > 0) { U.uSunDir.value.lerp(MOON_DIR, nk).normalize(); U.uSunColor.value.lerp(MOON_COL, nk); }
     }
+    // overcast and storm take the sun off the water (no bright glint under a grey sky)
+    U.uSunColor.value.multiplyScalar(1 - 0.55 * U.uStorm.value - 0.25 * clamp((U.uCloud.value - 0.5) / 0.45, 0, 1));
+    U.uSkyMix.value = this.skyInfo ? 0.85 * rw : 0;
+    U.uMoonOn.value = clamp(U.uNight.value * (spec.style === "natural" ? 1 : 0) * (1 - U.uStorm.value), 0, 1);
+    this.updateMeteor(dt);
+    const glow = clamp(U.uNight.value, 0, 1);   // at night the wake and spray glow: bioluminescent plankton
+    if (this.foamMat) this.foamMat.color.setRGB(1 - 0.5 * glow, 1 + 0.25 * glow, 1 - 0.1 * glow);
+    if (this.spray) (this.spray.material as THREE.PointsMaterial).color.setRGB(0.95 - 0.45 * glow, 0.97 + 0.2 * glow, 0.98);
     this.cloudT += dt * (0.004 + 0.03 * ar) * motion;
     U.uCloudT.value = this.cloudT;
     this.waterTime += dt * (0.4 + 1.2 * ar) * motion;
@@ -1958,6 +1993,20 @@ export class World {
     this.updateProps(dt, motion);
     this.updateBreath(dt);
   }
+
+  /** Now and then on a clear night a shooting star crosses the sky (never with reduced motion). */
+  private updateMeteor(dt: number) {
+    const U = this.U, t = U.uMetT.value as number;
+    if (t >= 0) { U.uMetT.value = t + dt / 0.9; if (U.uMetT.value >= 1) { U.uMetT.value = -1; this.meteorIn = 9 + Math.random() * 14; } return; }
+    if (this.reducedMotion || U.uNight.value < 0.6 || U.uCloud.value > 0.5 || U.uStorm.value > 0.2) { this.meteorIn = Math.max(this.meteorIn, 4); return; }
+    this.meteorIn -= dt;
+    if (this.meteorIn > 0) return;
+    const az = Math.random() * Math.PI * 2, el = 0.45 + Math.random() * 0.5, len = 0.25 + Math.random() * 0.2, dir = Math.random() < 0.5 ? -1 : 1;
+    const at = (a: number, e: number) => new THREE.Vector3(Math.cos(e) * Math.cos(a), Math.sin(e), Math.cos(e) * Math.sin(a));
+    (U.uMetA.value as THREE.Vector3).copy(at(az, el)); (U.uMetB.value as THREE.Vector3).copy(at(az + dir * len, el - len * 0.6));
+    U.uMetT.value = 0;
+  }
+  private meteorIn = 6;
 
   private updateWeather(dt: number, motion: number, v: number, a: number) {
     const spec = this.specV;
@@ -2426,6 +2475,8 @@ export class World {
     return { name: this.realmName, title: R?.title ?? "The open sea", line: R?.line ?? "", weight: this.realmW };
   }
   get chapterLog(): { realm: RealmName; title: string; t: number }[] { return this.chapters.slice(); }
+  /** Seconds the world has run (the clock chapters and stages are timed on). */
+  get clock(): number { return this.time; }
 
   // ---------------------------------------------------------------- chart (minimap)
   private drawMap() {

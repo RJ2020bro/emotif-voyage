@@ -584,11 +584,21 @@ def check_voyage(browser, errors, port):
         wait(page, f"!document.getElementById('mythCard').hidden && document.getElementById('mythTitle').textContent === {card!r} && document.getElementById('mythRef').textContent.startsWith('Source: ')", 3, "landmark card with its source")
         page.keyboard.press("Escape")
         wait(page, "document.getElementById('mythCard').hidden", 3, "Esc closes the card")
+    # the logbook charts the voyage: chapters in time order, the share of time in each state, cleared storms
+    page.evaluate("""(() => { const w = window.emotif.world, t = w.clock;
+      w.chapters.push({ realm: 'stress', title: 'The Strait of Scylla', t: t - 90 }, { realm: 'calm', title: 'Hawaiki', t: t - 30 }); })()""")
+    page.keyboard.press("l")
+    wait(page, "!document.getElementById('lbVoyage').hidden && document.querySelectorAll('#lbVoyage rect').length >= 2 && document.getElementById('lbVoyage').textContent.includes('Stress')", 3, "voyage chart in the logbook")
+    page.keyboard.press("l")
     page.keyboard.press("v")
     wait(page, "window.emotif.world.viewMode === 'chase'", 3, "V switches to the follow view")
     page.click("#labBtn")
     wait(page, "!document.body.classList.contains('voyage')", 3, "Lab leaves the voyage shell")
     assert page.is_visible(".sidebar")
+    page.click("#voyageBtn")
+    wait(page, "document.body.classList.contains('voyage')", 3, "the lab's Voyage button opens the voyage")
+    page.click("#labBtn")
+    wait(page, "!document.body.classList.contains('voyage')", 3, "and Lab returns again")
     # yoked sham: real sessions are recorded; a replayed trace then drives the helm, the personal state and the world
     assert page.evaluate("window.emotif.yoke.recorded") > 8, "the real session was recorded for yoking"
     page.evaluate("""(() => { const s = { v: -0.6, a: 0.7, cmd: 'focus', lvl: 1.2, st: 'stress', live: true, calm: 0.1 };
