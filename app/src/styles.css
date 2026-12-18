@@ -493,6 +493,11 @@ body.ui-idle .readout { opacity: .45; }
 .logbook .lb-legend li { display: flex; align-items: center; gap: 5px; }
 .logbook .lb-legend i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .logbook .lb-legend small { color: #9aa5ae; }
+.logbook .lb-isles { margin: 0; font: 12.5px var(--font-sans); color: #ffd9e4; }
+.logbook .lb-isles[hidden] { display: none; }
+.voy-home { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; font: 13px var(--font-sans); color: rgba(244, 241, 234, .9); cursor: pointer; }
+.voy-home[hidden] { display: none; }
+.voy-home input { accent-color: #ffd58a; width: 16px; height: 16px; }
 body.ui-idle .logbook { opacity: 1; }
 
 /* ================================================================ Voyage: the immersive shell */

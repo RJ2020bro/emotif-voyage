@@ -479,7 +479,7 @@ def check_mind_control(page):
     wait(page, f"window.emotif.world.placedCount > {lit0}", 10, "relaxing sends the flame to the beacon")
     # brain helm: focus takes the highlighted course
     page.evaluate("window.emotif.mind.update = () => ({ level: 0, command: null, holdFor: 0, held: false })")
-    page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; })()")
+    page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landing = false; })()")   # no landing offer: the helm is the focus target
     wait(page, "window.emotif.world.helm !== null && !document.getElementById('helm').hidden", 15, "helm shown on the HUD")
     # focus is armed inside the page the moment port lights, so a slow round trip can't let the selector move on
     page.evaluate("""(() => { const e = window.emotif, w = e.world; const t = setInterval(() => { if (w.helm === 'port') { clearInterval(t);
@@ -590,6 +590,47 @@ def check_voyage(browser, errors, port):
     page.keyboard.press("l")
     wait(page, "!document.getElementById('lbVoyage').hidden && document.querySelectorAll('#lbVoyage rect').length >= 2 && document.getElementById('lbVoyage').textContent.includes('Stress')", 3, "voyage chart in the logbook")
     page.keyboard.press("l")
+    # ashore: G steps onto the nearest island; W walks; holding a state while still leaves a mark that is saved;
+    # calm held beside a stormglass clears it; G boards again
+    page.evaluate("""(() => { const w = window.emotif.world; localStorage.removeItem('emotif.isles.v1.' + w.spec.seed);
+      w.loadIsles(); w._setControl = w.setControl; w.setControl = () => {}; w.control = { command: 'idle', level: 0 }; })()""")
+    page.keyboard.press("g")
+    wait(page, "window.emotif.world.ashore", 3, "G goes ashore")
+    wait(page, """(() => { const w = window.emotif.world, c = w.camera.getWorldPosition(w.camera.position.clone()), p = w.walker;
+      return Math.hypot(c.x - p.x, c.z - p.z) < 0.5 && Math.abs(c.y - p.y - 1.6) < 0.6; })()""", 5, "first person at eye height ashore")
+    p0 = page.evaluate("window.emotif.world.walker")
+    page.keyboard.down("w"); time.sleep(2); page.keyboard.up("w")
+    p1 = page.evaluate("window.emotif.world.walker")
+    assert ((p1["x"] - p0["x"]) ** 2 + (p1["z"] - p0["z"]) ** 2) ** 0.5 > 0.3, "W walks ashore"
+    hold = lambda v, a: page.evaluate(f"(() => {{ const w = window.emotif.world; clearInterval(w.isleHold); w.isleHold = setInterval(() => {{ w.target = {{ v: {v}, a: {a} }}; w.cur = {{ v: {v}, a: {a} }}; }}, 50); }})()")
+    def mark(kind, n):
+        for _ in range(4):
+            t0 = time.time()
+            while time.time() - t0 < 8.5:
+                if page.evaluate(f"window.emotif.world.isles.counts().{kind} >= {n}"):
+                    return
+                time.sleep(0.25)
+            page.evaluate("window.emotif.world.lookYaw += 1.3")   # that spot was water: face another way
+        raise AssertionError(f"timeout: a {kind} mark forms while standing still")
+    hold(0.6, -0.4)
+    mark("bloom", 1)
+    wait(page, "document.getElementById('mindHint').textContent.length > 5", 2, "ashore hint")
+    page.keyboard.down("w"); time.sleep(3.5); page.keyboard.up("w")
+    hold(-0.5, 0.5)
+    mark("stormglass", 1)
+    hold(0.6, -0.4)
+    wait(page, "window.emotif.world.isles.counts().cleared === 1", 12, "calm beside the stormglass clears it")
+    saved = page.evaluate("JSON.parse(localStorage.getItem('emotif.isles.v1.' + window.emotif.world.spec.seed)).length")
+    assert saved >= 2, "marks are saved for this world"
+    page.evaluate("window.emotif.world.loadIsles()")
+    assert page.evaluate("(() => { const c = window.emotif.world.isles.counts(); return c.bloom >= 1 && c.stormglass >= 1 && c.cleared === 1; })()"), "marks reload"
+    assert page.evaluate("window.emotif.world.constructor.homeIsles().seed === window.emotif.world.spec.seed"), "this world is remembered as home"
+    page.keyboard.press("l")
+    wait(page, "!document.getElementById('lbIsles').hidden && document.getElementById('lbIsles').textContent.includes('blossom')", 3, "isles in the logbook")
+    page.keyboard.press("l")
+    page.evaluate("(() => { const w = window.emotif.world; clearInterval(w.isleHold); w.setControl = w._setControl; })()")
+    page.keyboard.press("g")
+    wait(page, "!window.emotif.world.ashore", 3, "G boards again")
     page.keyboard.press("v")
     wait(page, "window.emotif.world.viewMode === 'chase'", 3, "V switches to the follow view")
     page.click("#labBtn")
@@ -613,7 +654,7 @@ def check_voyage(browser, errors, port):
     page.click("#dirMode button[data-v='mirror']")
     wait(page, "window.emotif.director.mode === 'mirror' && document.getElementById('yokeErr').hidden", 3, "back to mirror")
     page.close()
-    print("voyage OK: start screen, sound, deck view looks around (drag and arrows), landmark card, V toggles view, Lab returns, yoked sham replays a trace")
+    print("voyage OK: start screen, sound, deck view looks around (drag and arrows), landmark card, ashore (walk, marks saved, stormglass cleared, board), V toggles view, Lab returns, yoked sham replays a trace")
 
 
 def run_without_server(browser, errors):

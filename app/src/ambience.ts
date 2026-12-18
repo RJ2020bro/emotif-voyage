@@ -15,7 +15,7 @@ export type AudioState = {
   breath: number | null;  // 0 (out) .. 1 (in) while the breathing pace is shown, else null
   rough: number;          // 0..1 whitecaps
 };
-export type Cue = "stage" | "gate" | "cleared" | "lantern" | "whale";
+export type Cue = "stage" | "gate" | "cleared" | "lantern" | "whale" | "ashore" | "imprint";
 
 const clamp01 = (x: number) => Math.max(0, Math.min(1, Number.isFinite(x) ? x : 0));
 
@@ -137,6 +137,8 @@ export class Ambience {
       gate: [[523.3, 0], [659.3, 0.18], [784, 0.36]],      // a rising major triad: the way is open
       cleared: [[392, 0], [587.3, 0.22], [784, 0.44], [987.8, 0.66]],
       lantern: [[440, 0], [880, 0.02]],
+      ashore: [[293.7, 0], [392, 0.28]],                   // a soft rising fourth: feet on land, or back aboard
+      imprint: [[523.3, 0], [659.3, 0.14], [784, 0.28], [1046.5, 0.42]],   // a slow open arpeggio: a mark grows
     };
     for (const [fr, on] of notes[kind]) {
       const t0 = ctx.currentTime + on;

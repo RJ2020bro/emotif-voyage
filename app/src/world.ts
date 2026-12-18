@@ -12,6 +12,8 @@ import { forward, inverse, INIT, L2, T2, type Pose } from "./arm";
 import type { AudioState } from "./ambience";
 import { dolphinGeometry, whaleGeometry } from "./creatures";
 import { Ribbon, foamTexture } from "./wake";
+import { CLEAR_RADIUS, CLEAR_SEC, Dwell, Isles, isCalm, parseImprints, type Imprint, type ImprintKind } from "./imprints";
+import { imprintGeometry } from "./isles3d";
 import { CHUNK, REGION, LANDMARK_INFO, Terrain, buildChunk, type ChunkGeometry, type ChunkMood, type Culture, type Landmark } from "./terrain";
 import { DEFAULT_SPEC, validateSpec, type Weather, type WorldSpec } from "./worldspec";
 
@@ -378,6 +380,7 @@ export function moodWeather(v: number, a: number): WType {
 }
 
 const MAP_SPAN = 320;     // world units across the chart
+const MARK_SCALE = 1.8;   // imprints stand out among the island's own trees
 /** Where the moon hangs on a night sea (low, so its path lies across the water ahead of a ship sailing out). */
 const MOON_DIR = new THREE.Vector3(0.55, 0.3, -0.78).normalize();
 const MOON_COL = new THREE.Color(0.42, 0.5, 0.72);
@@ -634,7 +637,7 @@ export class World {
   private mapJob: { cx: number; cz: number; row: number; img: ImageData } | null = null;
   private control: { command: "idle" | "focus" | "relax"; level: number } = { command: "idle", level: 0 };
   interactive = true;
-  onInteract: ((type: "dodge" | "hit" | "calm" | "lift" | "place" | "helm" | "sail" | "stage" | "gate" | "cleared", info: { x: number; z: number; t: number; placed: number }) => void) | null = null;
+  onInteract: ((type: "dodge" | "hit" | "calm" | "lift" | "place" | "helm" | "sail" | "stage" | "gate" | "cleared" | "ashore" | "board" | "imprint" | "clearglass", info: { x: number; z: number; t: number; placed: number }) => void) | null = null;
   get placedCount(): number { return this.lit.size; }
   get carrying(): boolean { return !!this.carried; }
   get aiming(): boolean { return !!this.hazardNow; }   // rocks ahead: focus to steer clear
@@ -789,7 +792,7 @@ export class World {
   viewMode: "chase" | "deck" = "chase";
   private lookYaw = 0;
   private lookPitch = -0.16;   // a little down, so the bow is in view
-  private get deckView(): boolean { return this.viewMode === "deck" && this.mode === "world" && this.shipMode && !this.inVR; }
+  private get deckView(): boolean { return (this.viewMode === "deck" || this.ashore) && this.mode === "world" && this.shipMode && !this.inVR; }
   setViewMode(m: "chase" | "deck") {
     if (m === this.viewMode) return;
     this.viewMode = m;
@@ -866,10 +869,15 @@ export class World {
     H.t = 0.25;
     const S = this.stageInfo, lan = this.lantern, helm = this.helm;
     const title = S ? S.title : this.realm.title;
-    const hint = this.aiming ? "Rocks ahead · focus to steer clear" : S?.phase === "gate" ? "The way is open"
+    const dw = this.dwellProgress, cl = this.clearing;
+    const hint = this.aiming ? "Rocks ahead · focus to steer clear"
+      : this.ashore ? (cl !== null ? "Calm is clearing the stormglass" : this.stormglassNear ? "Stay calm here to clear the stormglass"
+        : dw !== null ? "Hold still · a mark is forming" : this.walking ? "Walking · relax to stop" : "Focus to walk · stand still to leave a mark")
+      : this.shoreAction === "land" && !lan ? "Land close by · focus to go ashore"
+      : S?.phase === "gate" ? "The way is open"
       : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave") : lan?.step === "kindle" ? "Focus to light the lantern"
       : lan?.step === "send" ? "Relax to send the flame" : helm ? `Helm: ${helm === "ahead" ? "full sail" : helm} · focus to take it` : "";
-    const key = `${title}|${hint}|${S ? Math.round(S.progress * 50) : -1}`;
+    const key = `${title}|${hint}|${S ? Math.round(S.progress * 50) : -1}|${Math.round((dw ?? cl ?? -1) * 20)}`;
     if (key === H.text) return;
     H.text = key;
     const g = H.ctx, W = 1024;
@@ -889,6 +897,12 @@ export class World {
   /** Stand the rig on the foredeck just ahead of the sail, facing forward: the bow and both rails sit in the lower
    * field of view and the sail fills the view behind. The ship carries you; your head looks around. */
   private placeRig() {
+    if (this.ashore) {   // on foot: eye height above the ground you stand on, facing the way you came ashore
+      this.rig.position.set(this.walk.x, this.walkY, this.walk.z);
+      this.rig.rotation.set(0, -this.walk.yaw - Math.PI / 2, 0);
+      this.rig.updateMatrixWorld();
+      return;
+    }
     // ship-local x: the sail at 0.45, the mast at 0.3, the stem at 3.4; stand a little to starboard of the
     // centreline, so the forestay and the stem sit to one side of the view instead of splitting it
     const h = this.heading, back = 1.2, side = 0.42;
@@ -1052,7 +1066,7 @@ export class World {
   private whaleSide = 1;
   private whaleCalled = false;
   /** Sounds the world asks for (main.ts passes them to the soundscape). */
-  onSound: ((cue: "whale") => void) | null = null;
+  onSound: ((cue: "whale" | "ashore" | "imprint" | "cleared") => void) | null = null;
 
   /** 16 s: rise and blow, cruise, then dive nose-down so the flukes lift clear of the water. */
   private updateWhale() {
@@ -1499,7 +1513,7 @@ export class World {
     this.labels.set(L.key, sp);
   }
 
-  private showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap it to read its story`) {
+  showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap it to read its story`) {
     if (!this.toast) return;
     this.toast.textContent = "";
     const a = document.createElement("div");
@@ -1718,6 +1732,7 @@ export class World {
 
   private moveExplorer(dt: number, motion: number, ar: number, va: number) {
     const T = this.terrain, m = this.specV.mood;
+    if (this.ashore) { this.shipSpeed = 0; return; }   // the ship rides at anchor while you walk
     const turn = (this.keys.has("l") ? 1 : 0) - (this.keys.has("r") ? 1 : 0);
     let speed = 0;
     if (this.explore) {
@@ -1727,6 +1742,7 @@ export class World {
       if (this.slowT > 0) speed *= 0.25;                 // scraped the rocks
       if (this.stage?.phase === "storm") speed *= 0.35 + 0.65 * this.calmMeter;   // the storm holds the ship until the mind settles
       if (this.time < this.sailUntil) speed *= this.sailK;
+      if (this.time < this.offerUntil) speed *= 0.25;   // a landing is offered: the ship heaves to off the beach
       if (!this.goal) this.heading += (Math.sin(this.time * 0.13) * 0.5 + Math.sin(this.time * 0.051 + 1.3) * 0.5) * 0.25 * dt;
       if (!this.specV.terrain.islands) {         // keep to land: steer toward higher ground when the sea is ahead
         const ahead = (a: number) => T.surface(this.pos.x + Math.cos(a) * 14, this.pos.z + Math.sin(a) * 14);
@@ -1916,6 +1932,7 @@ export class World {
     this.sunLight.target.position.copy(this.pos);
     this.updateVoyage(dt);
     this.moveExplorer(dt, motion, ar, va);
+    this.updateShore(dt);
     const vr = this.inVR, deck = this.deckView, firstPerson = vr || deck;
     const prev = this.controls.target.clone();
     this.controls.target.copy(this.pos);
@@ -2166,12 +2183,241 @@ export class World {
     return true;
   }
 
+  // ---------------------------------------------------------------- ashore: walk the islands, leave imprints
+  /** Near an island with a monument, focus puts you ashore. On foot, sustained focus walks you the way you look;
+   * standing still while one state holds (IMPRINT_SEC) leaves a lasting mark there (imprints.ts); calm held beside
+   * a stormglass clears it. Walking back into the shallows where you landed takes you aboard again. */
+  ashore = false;
+  /** Offer landings at anchorages (free play; off in tests that need the helm). */
+  landing = true;
+  private walk = { x: 0, z: 0, yaw: 0 };
+  private walkY = 0;
+  private landing = { x: 0, z: 0 };
+  private landAt: { x: number; z: number } | null = null;
+  private landT = 0;
+  private offerUntil = 0;
+  private offered = new Set<string>();
+  private walkedFar = false;
+  private walkSpeedNow = 0;
+  private dwell = new Dwell();
+  private clearT = 0;
+  private isleSeed = -1;
+  private isleTick = 0;
+  /** The marks left on this world's islands. */
+  isles = new Isles();
+  private isleMeshes = new Map<Imprint, { g: THREE.Group; grow: number }>();
+  private isleMats: { body: THREE.Material; glow: THREE.Material } | null = null;
+  private isleGeo = new Map<string, ReturnType<typeof imprintGeometry>>();
+  /** What a brain command does next about the shore: "land" (focus goes ashore) or "board" (you are at the landing). */
+  get shoreAction(): "land" | "board" | null {
+    if (this.ashore) return Math.hypot(this.walk.x - this.landing.x, this.walk.z - this.landing.z) < 8 ? "board" : null;
+    return this.landAt && !this.stage && !this.nearUnlit && !this.carried && !this.flight && !this.hazardNow ? "land" : null;
+  }
+  /** 0-1 while standing still ashore and a mark is forming, else null. */
+  get dwellProgress(): number | null { return this.ashore && this.dwell.seconds > 0.5 ? this.dwell.progress : null; }
+  /** 0-1 while calm is clearing a stormglass beside you, else null. */
+  get clearing(): number | null { return this.ashore && this.clearT > 0 ? Math.min(1, this.clearT / CLEAR_SEC) : null; }
+  /** Whether an uncleared stormglass stands within reach. */
+  get stormglassNear(): boolean { return this.ashore && !!this.isles.near(this.walk.x, this.walk.z, CLEAR_RADIUS, m => m.kind === "stormglass" && !m.cleared); }
+  /** Whether you are walking ashore now. */
+  get walking(): boolean { return this.ashore && this.walkSpeedNow > 0.05; }
+  /** Where you stand ashore (tests). */
+  get walker(): { x: number; z: number; y: number } { return { x: this.walk.x, z: this.walk.z, y: this.walkY }; }
+
+  /** A dry, gently sloping spot near the ship to step ashore, if the ship is off an island with a monument. */
+  private findLanding(maxR = 22): { x: number; z: number } | null {
+    const T = this.terrain, P = this.pos, w = T.waterY;
+    let best: { x: number; z: number } | null = null, bd = Infinity;
+    for (let r = 6; r <= maxR; r += 4) {
+      for (let k = 0; k < 16; k++) {
+        const a = (k / 16) * Math.PI * 2, x = P.x + Math.cos(a) * r, z = P.z + Math.sin(a) * r, g = T.surface(x, z);
+        if (g < w + 0.5 || g > w + 6) continue;
+        const ix = x + Math.cos(a) * 2, iz = z + Math.sin(a) * 2;   // a step inland must be walkable too
+        if (T.surface(ix, iz) < w + 0.4 || Math.abs(T.surface(ix, iz) - g) > 1.6) continue;
+        if (r < bd) { bd = r; best = { x, z }; }
+      }
+      if (best) break;
+    }
+    return best;
+  }
+
+  /** Step ashore at the offered spot (or, with force, the nearest dry land: tests and the G key). */
+  goAshore(force = false): boolean {
+    if (this.ashore || !this.shipMode || this.stage) return false;
+    let at = this.landAt;
+    if (!at && force) at = this.findLanding(60) ?? this.terrain.spawn(this.pos.x, this.pos.z);
+    if (!at || this.terrain.surface(at.x, at.z) <= this.terrain.waterY + 0.3) return false;
+    this.ashore = true;
+    this.walk = { x: at.x, z: at.z, yaw: Math.atan2(at.z - this.pos.z, at.x - this.pos.x) };   // facing inland
+    this.walkY = this.terrain.surface(at.x, at.z);
+    this.landing = { x: at.x, z: at.z };
+    this.walkedFar = false; this.dwell.reset(); this.clearT = 0; this.landAt = null; this.offerUntil = 0;
+    this.lookYaw = 0; this.lookPitch = -0.05;
+    this.controls.enabled = false;
+    this.camera.fov = 72; this.camera.updateProjectionMatrix();
+    this.onInteract?.("ashore", { x: at.x, z: at.z, t: this.time, placed: this.isles.marks.length });
+    this.onSound?.("ashore");
+    return true;
+  }
+
+  /** Back aboard: the view you had at sea returns. */
+  board(): boolean {
+    if (!this.ashore) return false;
+    this.ashore = false;
+    this.dwell.reset(); this.clearT = 0;
+    this.lookYaw = 0; this.lookPitch = -0.16;
+    if (this.viewMode === "chase") {
+      this.viewMode = "deck";   // let setViewMode restore the chase camera behind the ship
+      this.setViewMode("chase");
+    } else this.controls.enabled = false;
+    this.onInteract?.("board", { x: this.walk.x, z: this.walk.z, t: this.time, placed: this.isles.marks.length });
+    this.onSound?.("ashore");
+    return true;
+  }
+  toggleAshore(): boolean { return this.ashore ? this.board() : this.goAshore(true); }
+  /** W on a screen: walk while held (ashore only). */
+  walkKey(down: boolean) { if (down && this.ashore) this.keys.add("f"); else this.keys.delete("f"); }
+
+  private updateShore(dt: number) {
+    const T = this.terrain;
+    if (this.specV.seed !== this.isleSeed) this.loadIsles();
+    if (this.isleTick++ % 20 === 0) this.cullIsles();
+    for (const [m, e] of this.isleMeshes) if (e.grow < 1) {   // a new mark grows out of the ground
+      e.grow = Math.min(1, e.grow + dt / 2.4);
+      const k = 1 - Math.pow(1 - e.grow, 3);
+      e.g.scale.setScalar(Math.max(0.01, k) * MARK_SCALE);
+      void m;
+    }
+    if (!this.ashore) {
+      this.landT -= dt;
+      if (this.landT <= 0) {
+        this.landT = 0.5;
+        // a landing is offered once per anchorage (a monument close by, its lantern task done), for 12 s while the
+        // ship heaves to; then focus goes back to the helm (G still lands, on a screen)
+        const ok = this.landing && this.interactive && this.gameOn && this.shipMode && this.landRisen && !this.stage && !this.paused
+          && this.mode === "world" && !this.nearUnlit && !this.carried && !this.flight;
+        const L = ok ? this.terrain.landmarksNear(this.pos.x, this.pos.z, 70)[0] : undefined;
+        if (L && !this.offered.has(L.key) && this.findLanding()) { this.offered.add(L.key); this.offerUntil = this.time + 12; }
+        this.landAt = ok && this.time < this.offerUntil ? this.findLanding() : null;
+      }
+      return;
+    }
+    // on foot: sustained focus walks you where you look (W walks too, for a screen without a headset)
+    const c = this.control, drive = c.command === "focus" ? 0.55 + 0.45 * clamp(Math.abs(c.level) / 1.5, 0, 1) : 0;
+    const key = this.keys.has("f") ? 1 : this.keys.has("b") ? -0.6 : 0;
+    const sp = 2.4 * (key !== 0 ? key : drive);
+    const d = new THREE.Vector3();
+    this.camera.getWorldDirection(d);
+    let dx = d.x, dz = d.z;
+    const n = Math.hypot(dx, dz);
+    if (n < 0.2) { dx = Math.cos(this.walk.yaw); dz = Math.sin(this.walk.yaw); } else { dx /= n; dz /= n; }
+    let moved = 0;
+    if (sp !== 0) {
+      const nx = this.walk.x + dx * sp * dt, nz = this.walk.z + dz * sp * dt;
+      const g0 = T.surface(this.walk.x, this.walk.z), g1 = T.surface(nx, nz), step = Math.abs(sp * dt);
+      const wet = g1 <= T.waterY + 0.12, cliff = g1 - g0 > 1.0 * step + 0.05;
+      if (wet && this.walkedFar && Math.hypot(nx - this.landing.x, nz - this.landing.z) < 8) { this.board(); return; }   // into the shallows at the landing: aboard
+      if (!wet && !cliff) { this.walk.x = nx; this.walk.z = nz; moved = step; }
+    }
+    this.walkSpeedNow = moved / Math.max(dt, 1e-6);
+    if (Math.hypot(this.walk.x - this.landing.x, this.walk.z - this.landing.z) > 12) this.walkedFar = true;
+    const g = T.surface(this.walk.x, this.walk.z);
+    this.walkY += (g - this.walkY) * Math.min(1, dt * 8);
+    // standing still: calm beside a stormglass clears it; otherwise the held state leaves a mark
+    const still = moved === 0 && drive === 0 && key === 0 && !this.paused;
+    const v = this.cur.v, a = this.cur.a;
+    const sg = still ? this.isles.near(this.walk.x, this.walk.z, CLEAR_RADIUS, m => m.kind === "stormglass" && !m.cleared) : null;
+    if (sg) {
+      this.dwell.reset();
+      this.clearT = isCalm(v, a) ? this.clearT + dt : Math.max(0, this.clearT - dt);
+      if (this.clearT >= CLEAR_SEC) {
+        this.clearT = 0; sg.cleared = true;
+        this.removeIsleMesh(sg); this.addIsleMesh(sg, true); this.saveIsles();
+        this.onInteract?.("clearglass", { x: sg.x, z: sg.z, t: this.time, placed: this.isles.counts().cleared });
+        this.onSound?.("cleared");
+      }
+      return;
+    }
+    this.clearT = 0;
+    const k = this.dwell.feed(dt, still, v, a);
+    if (k) this.imprint(k);
+  }
+
+  /** Leave a mark of this kind a couple of steps ahead of where you stand. Returns it, or null (too close to another,
+   * or the spot is water). Also the test hook. */
+  imprint(kind: ImprintKind): Imprint | null {
+    if (!this.ashore) return null;
+    const d = new THREE.Vector3();
+    this.camera.getWorldDirection(d);
+    const n = Math.hypot(d.x, d.z) || 1;
+    const x = this.walk.x + (d.x / n) * 2.4, z = this.walk.z + (d.z / n) * 2.4;
+    if (this.terrain.surface(x, z) <= this.terrain.waterY + 0.3) return null;
+    const m = this.isles.add(x, z, kind, Date.now());
+    if (!m) return null;
+    this.addIsleMesh(m, true);
+    this.saveIsles();
+    this.onInteract?.("imprint", { x, z, t: this.time, placed: this.isles.marks.length });
+    this.onSound?.("imprint");
+    return m;
+  }
+
+  private addIsleMesh(m: Imprint, grow: boolean) {
+    if (!this.ok) return;
+    if (!this.isleMats) this.isleMats = {
+      body: new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }),
+      glow: new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.95, depthWrite: false, blending: THREE.AdditiveBlending }),
+    };
+    const gk = `${m.kind}|${m.cleared}`;
+    let G = this.isleGeo.get(gk);
+    if (!G) { G = imprintGeometry(m.kind, m.cleared); this.isleGeo.set(gk, G); }
+    const g = new THREE.Group();
+    g.add(new THREE.Mesh(G.body, this.isleMats.body), new THREE.Mesh(G.glow, this.isleMats.glow));
+    g.position.set(m.x, this.terrain.surface(m.x, m.z) - 0.05, m.z);
+    g.rotation.y = (Math.abs(Math.sin(m.x * 12.9898 + m.z * 78.233)) * 43758.5453) % (Math.PI * 2);   // each faces its own way
+    g.scale.setScalar(grow ? 0.01 : MARK_SCALE);
+    this.scene.add(g);
+    this.isleMeshes.set(m, { g, grow: grow ? 0 : 1 });
+  }
+  private removeIsleMesh(m: Imprint) {
+    const e = this.isleMeshes.get(m);
+    if (e) { this.scene.remove(e.g); this.isleMeshes.delete(m); }
+  }
+  /** Marks are drawn only near you and once the land has risen (distant land sinks below the horizon in the shader). */
+  private cullIsles() {
+    const eye = this.ashore ? this.walk : this.pos, R = Math.min(140, (this.U.uFar.value as number) * 0.55), up = this.landRisen;
+    for (const [m, e] of this.isleMeshes) e.g.visible = up && Math.hypot(m.x - eye.x, m.z - eye.z) < R;
+  }
+  /** Read this world's marks (one store per seed) and draw them. */
+  loadIsles() {
+    for (const m of [...this.isleMeshes.keys()]) this.removeIsleMesh(m);
+    this.isleSeed = this.specV.seed;
+    let raw: unknown = [];
+    try { raw = JSON.parse(localStorage.getItem(`emotif.isles.v1.${this.isleSeed}`) ?? "[]"); } catch { raw = []; }
+    this.isles = new Isles(parseImprints(raw));
+    for (const m of this.isles.marks) this.addIsleMesh(m, false);
+    this.cullIsles();
+  }
+  private saveIsles() {
+    try {
+      localStorage.setItem(`emotif.isles.v1.${this.isleSeed}`, JSON.stringify(this.isles.marks));
+      localStorage.setItem("emotif.isles.home", JSON.stringify({ seed: this.isleSeed, n: this.isles.marks.length }));
+    } catch { /* storage full or blocked: the marks last this session */ }
+  }
+  /** The world that holds your marks, if any: its seed and how many marks it has. */
+  static homeIsles(): { seed: number; n: number } | null {
+    try {
+      const h = JSON.parse(localStorage.getItem("emotif.isles.home") ?? "null") as { seed?: unknown; n?: unknown } | null;
+      const seed = Number(h?.seed), n = Number(h?.n);
+      return Number.isInteger(seed) && seed >= 0 && seed < 1e9 && Number.isFinite(n) && n > 0 ? { seed, n } : null;
+    } catch { return null; }
+  }
+
   private updateProps(dt: number, motion: number) {
     const P = this.pos, cmd = this.control.command, edge = cmd !== this.lastCmd;
     this.lastCmd = cmd;
     this.relaxCool = Math.max(0, this.relaxCool - dt);
     this.slowT = Math.max(0, this.slowT - dt);
-    const play = this.interactive && this.gameOn && this.shipMode && this.landRisen;
+    const play = this.interactive && this.gameOn && this.shipMode && this.landRisen && !this.ashore;
     // rocks on the course
     if (play && this.explore && this.time > this.nextHazardAt && !this.hazards.some(h => h.state === "ahead")) {
       this.nextHazardAt = this.time + (this.spawnHazard() ? 22 + Math.random() * 16 : 3);
@@ -2187,7 +2433,7 @@ export class World {
     if (!play) { this.carried = null; this.flight = null; }
     this.playNow = play;
     const gateOn = this.stage?.phase === "gate";
-    this.helmLive = play && !ahead && !this.carried && !this.flight && !this.nearUnlit && !gateOn;
+    this.helmLive = play && !ahead && !this.carried && !this.flight && !this.nearUnlit && !gateOn && !this.landAt;
     if (this.helmLive) this.helmT += dt * motion; else this.helmT = 0;
     if (cmd === "focus" && edge && play) {
       if (ahead) {                                           // focus: steer clear
@@ -2197,6 +2443,8 @@ export class World {
       } else if (this.nearUnlit && !this.carried && !this.flight && !this.stage) {   // focus: kindle the masthead lantern
         this.carried = this.nearUnlit;
         this.onInteract?.("lift", { x: P.x, z: P.z, t: this.time, placed: this.lit.size });
+      } else if (this.landAt && !this.stage) {               // focus: go ashore
+        this.goAshore();
       } else if (this.helmLive) {
         const opt = World.HELM[Math.floor(this.helmT / 2.2) % 4];
         if (opt === "ahead") { this.sailK = 1.6; this.sailUntil = this.time + 8; }

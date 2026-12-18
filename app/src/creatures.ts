@@ -5,7 +5,7 @@ import * as THREE from "three";
 type RGB = [number, number, number];
 
 /** Concatenates non-indexed geometries that carry position and normal into one, adding a colour per vertex. */
-function merge(parts: THREE.BufferGeometry[], colour: (x: number, y: number, z: number) => RGB): THREE.BufferGeometry {
+export function merge(parts: THREE.BufferGeometry[], colour: (x: number, y: number, z: number) => RGB): THREE.BufferGeometry {
   const ps: number[] = [], ns: number[] = [], cs: number[] = [];
   for (const g0 of parts) {
     const g = g0.index ? g0.toNonIndexed() : g0;

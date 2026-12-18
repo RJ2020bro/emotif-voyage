@@ -782,4 +782,45 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
   console.log("voyage OK: wake stays in its buffer, yoke traces validated and replayed, creature geometry sound");
 }
 
+// ---------------------------------------------------------------- imprints: what the mind leaves on the islands
+{
+  const I = require(join(D, "imprints.cjs"));
+  assert.equal(I.kindFor(0.4, -0.3), "bloom");
+  assert.equal(I.kindFor(0.4, 0.5), "beacon");
+  assert.equal(I.kindFor(-0.4, -0.3), "cairn");
+  assert.equal(I.kindFor(-0.4, 0.3), "stormglass");
+  assert.ok(I.isCalm(0.1, -0.1) && !I.isCalm(-0.1, -0.1));
+  // dwell: needs IMPRINT_SEC of stillness; the mean state decides; moving resets; bad input never imprints
+  const d = new I.Dwell();
+  let k = null;
+  for (let t = 0; t < I.IMPRINT_SEC - 0.5; t += 0.25) k = d.feed(0.25, true, 0.5, -0.5) ?? k;
+  assert.equal(k, null);
+  d.feed(0.25, false, 0.5, -0.5);
+  assert.equal(d.seconds, 0);
+  k = null;
+  for (let t = 0; t < I.IMPRINT_SEC / 2 - 1e-9; t += 0.25) k = d.feed(0.25, true, 0.6, -0.4) ?? k;   // calm half...
+  for (let t = 0; t < I.IMPRINT_SEC / 2 + 0.3 && !k; t += 0.25) k = d.feed(0.25, true, 0.1, 0.9) ?? k;  // ...then bright: mean v > 0, a > 0.15
+  assert.equal(k, "beacon");
+  assert.equal(d.seconds, 0);
+  assert.equal(d.feed(0.25, true, NaN, 0), null);
+  assert.equal(d.feed(-1, true, 0, 0), null);
+  // isles: spacing, cap, counts
+  const S = new I.Isles();
+  assert.ok(S.add(0, 0, "bloom", 1));
+  assert.equal(S.add(I.IMPRINT_SPACING - 0.1, 0, "cairn", 2), null);
+  assert.ok(S.add(I.IMPRINT_SPACING + 0.1, 0, "stormglass", 3));
+  assert.equal(S.add(NaN, 0, "bloom", 4), null);
+  assert.deepEqual(S.counts(), { bloom: 1, beacon: 0, cairn: 0, stormglass: 1, cleared: 0 });
+  assert.equal(S.near(5.2, 0, 1, m => m.kind === "stormglass").kind, "stormglass");
+  for (let i = 0; i < I.IMPRINT_MAX + 20; i++) S.add(100 + i * 10, 0, "beacon", i);
+  assert.equal(S.marks.length, I.IMPRINT_MAX);
+  // parse: drops malformed marks, keeps cleared only on stormglass, caps the list
+  const P = I.parseImprints([{ x: 1, z: 2, kind: "bloom", cleared: true, t: 5 }, { x: "a", z: 0, kind: "bloom" }, { x: 0, z: 0, kind: "dragon" },
+    { x: 3, z: 4, kind: "stormglass", cleared: true }, null, { x: 1e9, z: 0, kind: "cairn" }]);
+  assert.deepEqual(P, [{ x: 1, z: 2, kind: "bloom", cleared: false, t: 5 }, { x: 3, z: 4, kind: "stormglass", cleared: true, t: 0 }]);
+  assert.deepEqual(I.parseImprints("nope"), []);
+  assert.equal(I.parseImprints(Array.from({ length: I.IMPRINT_MAX + 5 }, (_, i) => ({ x: i, z: 0, kind: "cairn" }))).length, I.IMPRINT_MAX);
+  console.log("imprints OK: kinds by state, dwell timing and reset, spacing, cap, stored marks validated");
+}
+
 console.log("all app tests passed");

@@ -200,11 +200,19 @@ class App {
       this.world.onInteract = (type, info) => {
         this.marker(`mind_${type}`, info);
         const said: Record<string, string> = { dodge: "Steered clear", hit: "Hit the rocks", calm: "Calmer", lift: "Lantern lit", place: "Beacon lit",
-          helm: "Course changed", sail: "Sail shortened", stage: "A storm holds the ship. Calm your mind to leave.", gate: "The way is open", cleared: "Stage cleared" };
+          helm: "Course changed", sail: "Sail shortened", stage: "A storm holds the ship. Calm your mind to leave.", gate: "The way is open", cleared: "Stage cleared",
+          ashore: "You step ashore", board: "Back aboard", imprint: "A mark grows where you stood", clearglass: "The stormglass clears" };
         const cue = ({ stage: "stage", gate: "gate", cleared: "cleared", place: "lantern" } as const)[type as "stage" | "gate" | "cleared" | "place"];
         if (cue) this.ambience.cue(cue);
         this.announcer?.say(`mind:${type}`, said[type] ?? "", 2);
-        if (type === "cleared" && !$("logbook").hidden) this.renderLogbook();
+        if ((type === "cleared" || type === "imprint" || type === "clearglass") && !$("logbook").hidden) this.renderLogbook();
+        if (type === "imprint" || type === "clearglass") {
+          const m = this.world.isles.near(info.x, info.z, 0.01);
+          const what = type === "clearglass" ? "The stormglass clears: calm held beside it"
+            : m ? ({ bloom: "A blossom tree grows where you stood calm", beacon: "A lit stone rises where you stood bright and awake",
+              cairn: "A cairn of quiet stones forms where you rested low", stormglass: "Stormglass grows where you stood unsettled. Return calm to clear it" } as const)[m.kind] : "";
+          if (what) this.world.showToast(what, 4, "Your isles", "");
+        }
       };
       ($("worldExplore") as HTMLInputElement).checked = this.world.explore;
       this.world.breathEl = $("breathDot");
@@ -255,10 +263,12 @@ class App {
         else if (k === "f") this.toggleFullscreen();
         else if (k === "l") this.toggleLogbook();
         else if (k === "m") this.setAmbience(!this.soundOn);
+        else if (k === "g" && document.body.classList.contains("voyage")) { if (this.world.toggleAshore()) this.hideMythCard(); }
+        else if (k === "w" && this.world.ashore) { this.world.walkKey(true); e.preventDefault(); }
         else if (this.world.lookKey(e.code, true)) e.preventDefault();
       }
     });
-    window.addEventListener("keyup", e => { this.world.lookKey(e.code, false); });
+    window.addEventListener("keyup", e => { this.world.lookKey(e.code, false); if (e.code === "KeyW") this.world.walkKey(false); });
     document.addEventListener("visibilitychange", () => this.ambience.pause(document.hidden));
     document.addEventListener("fullscreenchange", () => { $("fsBtn").textContent = document.fullscreenElement ? "Exit full screen" : "Full screen"; });
   }
@@ -347,6 +357,9 @@ class App {
       $("welcome").hidden = true;
       this.setDeck(true);
       if (first || !store.get("voyageBegun", false)) $("voyStart").hidden = false;
+      const home = World.homeIsles();
+      $("voyHome").hidden = !home;
+      if (home) $("voyHomeText").textContent = `Return to your isles (${home.n} ${home.n === 1 ? "mark" : "marks"})`;
     } else {
       $("voyStart").hidden = true;
     }
@@ -409,6 +422,13 @@ class App {
   /** The voyage as a strip of chapters in time order (each lasts until the next begins), with a dot for every
    * stage cleared, and the share of time spent in each state. */
   renderVoyageChart() {
+    const ic = this.world.isles.counts(), total = this.world.isles.marks.length, isl = $("lbIsles");
+    isl.hidden = total === 0;
+    if (total) {
+      const part = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : "");
+      isl.textContent = "Your isles: " + [part(ic.bloom, "blossom tree", "blossom trees"), part(ic.beacon, "lit stone", "lit stones"),
+        part(ic.cairn, "cairn", "cairns"), part(ic.stormglass - ic.cleared, "stormglass", "stormglass"), part(ic.cleared, "cleared glass", "cleared glass")].filter(Boolean).join(" · ");
+    }
     const box = $("lbVoyage"), C = this.world.chapterLog, now = this.world.clock, S = this.world.stages;
     if (!C.length || now - C[0].t < 1) { box.replaceChildren(); box.hidden = true; return; }
     box.hidden = false;
@@ -593,6 +613,7 @@ class App {
               h("button", { class: "btn small", id: "lbCsv", onclick: () => this.exportLogbook() }, "CSV"),
               h("button", { class: "btn small", "aria-label": "Close logbook", onclick: () => this.toggleLogbook(false) }, "×")),
             h("div", { class: "lb-voyage", id: "lbVoyage", hidden: true }),
+            h("p", { class: "lb-isles", id: "lbIsles", hidden: true }),
             h("div", { id: "lbChart" }),
             h("ol", { class: "lb-list", id: "lbList" })),
           h("div", { class: "mind-hud", id: "mindHud", hidden: true, role: "status" },
@@ -634,7 +655,10 @@ class App {
               h("ul", { class: "voy-keys", "aria-label": "Controls" },
                 h("li", {}, h("kbd", {}, "Drag"), " or ", h("kbd", {}, "← →"), " look around"),
                 h("li", {}, h("kbd", {}, "Tap"), " a monument for its story"),
-                h("li", {}, h("kbd", {}, "V"), " view ", h("kbd", {}, "M"), " sound ", h("kbd", {}, "L"), " logbook")),
+                h("li", {}, h("kbd", {}, "V"), " view ", h("kbd", {}, "M"), " sound ", h("kbd", {}, "L"), " logbook"),
+                h("li", {}, h("kbd", {}, "G"), " go ashore or board ", h("kbd", {}, "W"), " walk")),
+              h("label", { class: "voy-home", id: "voyHome", hidden: true },
+                h("input", { type: "checkbox", id: "voyHomeOn", checked: true }), h("span", { id: "voyHomeText" }, "Return to your isles")),
               h("p", { class: "voy-foot" }, "Starts with a simulated EEG stream until a headset is connected. Research build: human study in progress."))),
           h("div", { class: "base-card", id: "baseCard", hidden: true },
             h("div", { class: "base-top" }, h("b", {}, "Resting baseline"), h("span", { class: "num", id: "baseTime" }, "")),
@@ -1471,8 +1495,9 @@ class App {
     if (!ev.bandPower || !this.world.ok) return;
     let h = 2166136261 ^ (Date.now() & 0xffffffff);
     for (const r of ev.bandPower) for (const v of r) { h ^= Math.round(Math.log10(v + 1e-9) * 1000) & 0xffff; h = Math.imul(h, 16777619); }
-    const spec = this.world.spec;
-    this.world.setSpec({ ...spec, seed: ((spec.seed ^ (h >>> 0)) >>> 0) % 1000000 });
+    const spec = this.world.spec, home = World.homeIsles();
+    const back = !!home && document.body.classList.contains("voyage") && !this.runner.running && ($("voyHomeOn") as HTMLInputElement).checked;   // the islands that hold your marks
+    this.world.setSpec({ ...spec, seed: back && home ? home.seed : ((spec.seed ^ (h >>> 0)) >>> 0) % 1000000 });
     this.marker("world_seed", { seed: this.world.spec.seed });
     this.paintWorldStatus();
   }
@@ -1501,7 +1526,15 @@ class App {
         if ($("voySea").textContent !== seaText) $("voySea").textContent = seaText;
         hud.classList.toggle("task", rocks || !!lan);
         hud.classList.toggle("in-stage", !!S && !rocks);
+        const shore = W.shoreAction, dw = W.dwellProgress, cl = W.clearing;
         $("mindHint").textContent = rocks ? "Rocks ahead · focus to steer clear"
+          : W.ashore ? (cl !== null ? `Calm is clearing the stormglass · ${Math.round(cl * 100)} %`
+            : W.stormglassNear ? "Stormglass · stay calm here to clear it"
+            : dw !== null ? `Hold still · your mind is leaving a mark · ${Math.round(dw * 100)} %`
+            : W.walking ? "Walking · relax to stop"
+            : shore === "board" ? "Focus to walk · into the shallows to board"
+            : "Focus to walk where you look · stand still to leave a mark")
+          : shore === "land" && !lan ? "Land close by · focus to go ashore"
           : S?.phase === "gate" ? "The way is open"
           : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave")
           : lan?.step === "kindle" ? `${lan.name} · focus to light the lantern`

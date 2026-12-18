@@ -26,6 +26,7 @@ EEG ─▶ filter ─▶ face indices (blink, jaw) ─▶ artifact repair ─▶
 - **Twelve traditions, 24 myths, 23 kinds of monument.** Greek, Polynesian, Celtic, Norse, Egyptian, Japanese, Chinese, Hindu, Aztec, Mesopotamian, Inuit and Slavic seas. Tap any monument for a card on what it is, with its source.
 - **A sea you can hear.** Procedural sound with no recordings: the swell (which follows the breathing pace during a stage), foam along the hull, wind that rises with the storm, the hull's creak, soft bells when a stage begins, the gate opens or a lantern is lit, and a distant whale. `M` mutes.
 - **A living sea.** Foam wake and bow wave, spray at the stem, rigging and a pennant streaming in the wind, a caged masthead lantern that lights the deck at night, dolphins alongside when you are calm, and a humpback that sometimes surfaces, blows and dives. Each state regrades the sky: drowsy seas are true night with a moon, its path on the water, shooting stars and a glowing wake; storm seas go grey and take the sun off the water.
+- **Ashore: islands that remember you.** At an anchorage the ship heaves to and focus puts you ashore. On foot, sustained focus walks you where you look. Standing still while one state holds for 6 s leaves a lasting mark there: a blossom tree (calm), a lit standing stone (bright, engaged), a cairn (low, quiet) or stormglass (unsettled), which clears only when you come back and hold calm beside it. Marks are saved per world, and the start screen offers to return to your isles. Walk into the shallows at the landing to board.
 - **Logbook.** Seconds per stage (the learning curve), difficulty level and breathing-guide use, exported as CSV, and a chart of the voyage: each chapter in time order, the share of time in each state and every storm cleared.
 - **Yoked sham control.** Every real session is recorded window by window; a sham session replays one, so it has real pacing, stages and helm moves while the link to the present brain is cut. Traces can be exported and imported (Lab → How the world responds).
 
@@ -61,6 +62,8 @@ Or open `web/index.html` directly: the simulator, replay and the whole world run
 | `M` | sound on / off |
 | `L` | logbook |
 | `F` | full screen |
+| `G` | go ashore / board |
+| `W` (ashore) | walk where you look |
 
 ## Build and test
 ```bash
