@@ -2189,7 +2189,7 @@ export class World {
    * a stormglass clears it. Walking back into the shallows where you landed takes you aboard again. */
   ashore = false;
   /** Offer landings at anchorages (free play; off in tests that need the helm). */
-  landing = true;
+  landingOffers = true;
   private walk = { x: 0, z: 0, yaw: 0 };
   private walkY = 0;
   private landing = { x: 0, z: 0 };
@@ -2294,7 +2294,7 @@ export class World {
         this.landT = 0.5;
         // a landing is offered once per anchorage (a monument close by, its lantern task done), for 12 s while the
         // ship heaves to; then focus goes back to the helm (G still lands, on a screen)
-        const ok = this.landing && this.interactive && this.gameOn && this.shipMode && this.landRisen && !this.stage && !this.paused
+        const ok = this.landingOffers && this.interactive && this.gameOn && this.shipMode && this.landRisen && !this.stage && !this.paused
           && this.mode === "world" && !this.nearUnlit && !this.carried && !this.flight;
         const L = ok ? this.terrain.landmarksNear(this.pos.x, this.pos.z, 70)[0] : undefined;
         if (L && !this.offered.has(L.key) && this.findLanding()) { this.offered.add(L.key); this.offerUntil = this.time + 12; }

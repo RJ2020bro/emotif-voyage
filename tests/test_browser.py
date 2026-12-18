@@ -479,7 +479,7 @@ def check_mind_control(page):
     wait(page, f"window.emotif.world.placedCount > {lit0}", 10, "relaxing sends the flame to the beacon")
     # brain helm: focus takes the highlighted course
     page.evaluate("window.emotif.mind.update = () => ({ level: 0, command: null, holdFor: 0, held: false })")
-    page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landing = false; })()")   # no landing offer: the helm is the focus target
+    page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landingOffers = false; })()")   # no landing offer: the helm is the focus target
     wait(page, "window.emotif.world.helm !== null && !document.getElementById('helm').hidden", 15, "helm shown on the HUD")
     # focus is armed inside the page the moment port lights, so a slow round trip can't let the selector move on
     page.evaluate("""(() => { const e = window.emotif, w = e.world; const t = setInterval(() => { if (w.helm === 'port') { clearInterval(t);
