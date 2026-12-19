@@ -290,7 +290,7 @@ Exploratory, Dec 19 2026. Two new public sets: Fusion relaxation & concentration
 
 **To the Insight:** arousal decoders on the four shared electrodes (AF3, AF4, T7, T8), trained on EEGEmotions-27, GAMEEMO or both, scored the Insight stress recordings at 0.43–0.54. Only 9 people kept both recordings after the 200 µV gate without ASR, so this is inconclusive.
 
-**What changes in the app:** nothing is retrained. No new decoder beat the shipped ones or the face-only control on new people, and EEGEmotions-27 has no licence, so it isn't used for shipped models. These are null results for Paper 1 (decoders learn the stimulus and the face) at 3× GAMEEMO's size, and a real-data check for the control (Paper 2).
+**What changes in the app:** nothing is retrained. No new decoder beat chance on new people by more than the face-only control did, and EEGEmotions-27 has no licence, so it isn't used for shipped models. These are null results for Paper 1 (decoders learn the stimulus and the face) at 3× GAMEEMO's size, and a real-data check for the control (Paper 2).
 
 ## 4. Models (`train.py`, `research/benchmark.py` → `results/muse_mental/`)
 
