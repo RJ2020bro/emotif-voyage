@@ -258,6 +258,20 @@ SYNTHETIC: nothing here is a measurement of a brain. The generator is fitted per
 
 The largest remaining differences are 13–45 Hz power at T7 and T8, where real recordings carry intermittent jaw-muscle activity the generator doesn't model yet. Uses: pipeline tests, artifact and face-removal ground truth, power analyses. Not used to train or evaluate emotion decoders. Tested in `tests/test_synth.py`.
 
+## 3j. Focus/relax control: fixed vs self-adapting threshold (`research/control_threshold.py`)
+
+Exploratory, Dec 18 2026. The posterior-alpha control rule (`app/src/interact.ts`) replayed on the Emotiv Insight stress recordings (16 people, 32 recordings; Pz alpha z-scored to the first 60 s). Unintended commands are counted on the recordings as recorded; hit rate uses a simulated deliberate attempt (a 6 s, 1 z alpha drop every 40 s; hit = focus command within 6 s). The adaptive rule centres the level on its running mean and sets the bar to k × its running mean absolute deviation.
+
+| Rule | Unintended commands / min (mean) | Worst person | Hit rate |
+|---|---|---|---|
+| Fixed 0.7 (default) | 3.18 | 5.31 | 0.531 |
+| Fixed 0.9 ("Steady control") | 2.18 | 3.52 | 0.375 |
+| Fixed 1.0 | 1.78 | 3.25 | 0.327 |
+| Adaptive k = 2.0 | 2.15 | 4.60 | 0.347 |
+| Adaptive k = 2.5 | 1.41 | 2.98 | 0.233 |
+
+At equal unintended-command rates the adaptive rule answers fewer deliberate attempts than a fixed bar (2.15/min: 0.347 vs 0.375 for fixed 0.9), so it was not adopted. The app keeps the fixed bar and offers "Steady control" (0.9), which cut unintended commands by 31 % at the cost of hits. The intent epochs are simulated; a real cued focus/relax session is needed to measure hit rate. This replay is simpler than 3f's (200 µV gate on Pz only, no ASR, baseline = first 60 s, so more windows are kept), which is why its absolute rates are higher than 3f's 1.3 per minute; compare rules only within this table.
+
 ## 4. Models (`train.py`, `research/benchmark.py` → `results/muse_mental/`)
 
 | Bird Muse, arousal, cleaned | Within-subject (held-out recording) | LOSO |

@@ -237,7 +237,7 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
     assert.ok(land > 40 && land < 400, `${style}: land share ${land}/400`);
     const a = T.buildChunk(t1, 0, 0), b = T.buildChunk(t2, 0, 0);
     assert.deepEqual(a.position, b.position);
-    let feats = 0;
+    let feats = 0, solidCount = 0;
     for (const [cx, cz] of [[0, 0], [1, 0], [-2, 3], [40, -17]]) {
       const g = T.buildChunk(t1, cx, cz);
       const nv = g.position.length / 3;
@@ -246,9 +246,18 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
       for (const i of g.index) assert.ok(i < nv);
       for (let i = 0; i < nv; i++) { const l = Math.hypot(g.normal[i * 3], g.normal[i * 3 + 1], g.normal[i * 3 + 2]); assert.ok(Math.abs(l - 1) < 1e-3, `${style}: normal length ${l}`); }
       for (const c of g.color) assert.ok(c >= 0 && c <= 1.5);
+      // collision circles for walkers: x, z inside (or at the edge of) this chunk, a positive radius
+      assert.equal(g.solids.length % 3, 0);
+      for (let k = 0; k < g.solids.length; k += 3) {
+        const [sx, sz, sr] = [g.solids[k], g.solids[k + 1], g.solids[k + 2]];
+        assert.ok(sx >= cx * T.CHUNK - 1e-6 && sx <= (cx + 1) * T.CHUNK + 1 && sz >= cz * T.CHUNK - 1e-6 && sz <= (cz + 1) * T.CHUNK + 1, `${style}: solid outside its chunk`);
+        assert.ok(sr > 0.2 && sr < 2, `${style}: solid radius ${sr}`);
+      }
+      solidCount += g.solids.length / 3;
       feats += g.features;
     }
     assert.ok(feats > 0, `${style}: no features placed`);
+    assert.ok(solidCount > 0, `${style}: no solid features to walk around`);
     // seam: ground vertices on the shared edge x = CHUNK have the same height in both chunks
     if (style === "dream" || style === "neon" || style === "natural") {
       const edge = (g) => { const m = new Map(); for (let i = 0; i < g.position.length / 3; i++) if (g.extra[i * 2] === 0 && g.position[i * 3] === T.CHUNK) m.set(g.position[i * 3 + 2], g.position[i * 3 + 1]); return m; };

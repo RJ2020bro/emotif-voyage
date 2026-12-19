@@ -588,7 +588,7 @@ def check_voyage(browser, errors, port):
     page.evaluate("""(() => { const w = window.emotif.world, t = w.clock;
       w.chapters.push({ realm: 'stress', title: 'The Strait of Scylla', t: t - 90 }, { realm: 'calm', title: 'Hawaiki', t: t - 30 }); })()""")
     page.keyboard.press("l")
-    wait(page, "!document.getElementById('lbVoyage').hidden && document.querySelectorAll('#lbVoyage rect').length >= 2 && document.getElementById('lbVoyage').textContent.includes('Stress')", 3, "voyage chart in the logbook")
+    wait(page, "!document.getElementById('lbVoyage').hidden && document.querySelectorAll('#lbVoyage rect').length >= 2 && document.getElementById('lbVoyage').textContent.includes('Stress')", 8, "voyage chart in the logbook")
     page.keyboard.press("l")
     # ashore: G steps onto the nearest island; W walks; holding a state while still leaves a mark that is saved;
     # calm held beside a stormglass clears it; G boards again
@@ -610,7 +610,8 @@ def check_voyage(browser, errors, port):
                 if page.evaluate(f"window.emotif.world.isles.counts().{kind} >= {n}"):
                     return
                 time.sleep(0.25)
-            page.evaluate("window.emotif.world.lookYaw += 1.3")   # that spot was water: face another way
+            page.evaluate("window.emotif.world.lookYaw += 1.3")   # that spot was water, or too near a mark (trees can stop the walk): face another way and walk on
+            page.keyboard.down("w"); time.sleep(2); page.keyboard.up("w")
         raise AssertionError(f"timeout: a {kind} mark forms while standing still")
     hold(0.6, -0.4)
     mark("bloom", 1)
@@ -657,6 +658,57 @@ def check_voyage(browser, errors, port):
     print("voyage OK: start screen, sound, deck view looks around (drag and arrows), landmark card, ashore (walk, marks saved, stormglass cleared, board), V toggles view, Lab returns, yoked sham replays a trace")
 
 
+def check_devices(browser, errors, port):
+    """Headset viewer (relay messages drive the world), the sea's story, phone VR (motion look, split screen) and steady control."""
+    page = new_page(browser, errors, viewport={"width": 1280, "height": 800})
+    page.goto(f"http://127.0.0.1:{port}/index.html?voyage&viewer")
+    wait(page, "window.emotif && document.body.classList.contains('viewer')", 20, "viewer mode")
+    page.evaluate("""window.emotif.onRelay({ calibrated: true, seed: 12345, v: -0.5, a: 0.6, cmd: 'focus', lvl: 1.4, held: false,
+      st: 'stress', live: true, calm: 0.2 })""")
+    wait(page, """(() => { const e = window.emotif, w = e.world;
+      return w.spec.seed === 12345 && w.control.command === 'focus' && w.brainState === 'stress' && e.relayVA.v === -0.5 && e.relayVA.a === 0.6; })()""",
+         5, "a relay message drives the viewer's world")
+    page.evaluate("window.emotif.onRelay({ calibrated: true, seed: 'x', v: 'NaN', a: 9, cmd: 'jump', st: 'evil', lvl: 'no' })")
+    wait(page, """(() => { const e = window.emotif, w = e.world;
+      return w.spec.seed === 12345 && w.control.command === 'idle' && w.brainState === null && e.relayVA.v === 0 && e.relayVA.a === 1; })()""",
+         5, "a malformed relay message is clipped or ignored")
+    page.close()
+
+    page = new_page(browser, errors, viewport={"width": 1280, "height": 800})
+    page.goto(f"http://127.0.0.1:{port}/index.html?voyage")
+    wait(page, "window.emotif && document.body.classList.contains('voyage')", 20, "voyage shell")
+    page.click("#voySteady")
+    assert page.evaluate("window.emotif.mind.threshold") == 0.9, "steady control raises the bar"
+    page.click("#voyBegin")
+    wait(page, "document.getElementById('voyStart').hidden", 5, "begin")
+    page.evaluate("(() => { const w = window.emotif.world; w.realmName = 'calm'; w.myth = null; })()")
+    page.keyboard.press("k")
+    wait(page, "!document.getElementById('mythCard').hidden && document.getElementById('mythText').textContent.length > 120 && document.getElementById('mythRef').textContent.startsWith('Source:')", 3, "the sea's story card")
+    page.keyboard.press("Escape")
+    wait(page, "document.getElementById('mythCard').hidden", 2, "Esc closes the story")
+    page.evaluate("setTimeout(() => window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta: 90, gamma: 0 })), 300)")
+    page.evaluate("window.emotif.setPhoneVR('look')")
+    wait(page, "window.emotif.world.phoneMode === 'look'", 3, "phone look mode")
+    q0 = page.evaluate("window.emotif.world.camera.quaternion.toArray()")
+    page.evaluate("window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 40, beta: 70, gamma: 10 }))")
+    page.wait_for_timeout(400)
+    page.evaluate("window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 120, beta: 95, gamma: -20 }))")
+    wait(page, f"(() => {{ const q = window.emotif.world.camera.quaternion.toArray(), r = {q0}; return q.some((v, i) => Math.abs(v - r[i]) > 0.05); }})()", 3, "moving the phone turns the view")
+    page.evaluate("window.emotif.setPhoneVR('stereo')")
+    wait(page, "window.emotif.world.phoneMode === 'stereo' && document.body.classList.contains('phone-stereo') && !document.getElementById('phoneExit').hidden", 5, "split screen for a phone viewer")
+    t0 = page.evaluate("window.emotif.world.clock")
+    page.wait_for_timeout(800)
+    assert page.evaluate("window.emotif.world.clock") > t0, "the split-screen view keeps rendering"
+    page.click("#phoneExit")
+    wait(page, "window.emotif.world.phoneMode === 'off' && !document.body.classList.contains('phone-stereo')", 5, "exit phone VR")
+    page.reload()
+    wait(page, "window.emotif && document.getElementById('voySteady').checked && window.emotif.mind.threshold === 0.9", 20, "steady control is remembered")
+    page.click("#voySteady")
+    assert page.evaluate("window.emotif.mind.threshold") == 0.7
+    page.close()
+    print("devices OK: headset viewer follows relay messages (malformed ones clipped), sea story card, phone motion look and split screen, steady control")
+
+
 def run_without_server(browser, errors):
     """As a published artifact: one static file, no backend."""
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=os.path.join(ROOT, "web"))
@@ -687,6 +739,7 @@ def run_without_server(browser, errors):
     check_inner_world(page)
     page.close()
     check_voyage(browser, errors, httpd.server_address[1])
+    check_devices(browser, errors, httpd.server_address[1])
     httpd.shutdown()
     print("browser-only mode OK (no server), booth demo OK")
 

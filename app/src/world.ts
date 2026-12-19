@@ -404,46 +404,48 @@ export const REALMS: Record<RealmName, Realm> = {
 /** Each state has several myths to sail into; one is drawn at random every time the state takes hold, so the
  * same feeling can open a different sea. The state sets the weather and light; the myth sets the islands. */
 /** A sea of one tradition. `ref` names the text or tradition the place comes from (shown when the ship enters it). */
-export type Myth = { title: string; line: string; culture: Culture; ref: string; sky?: string; hor?: string; water?: string };
+export type Myth = { title: string; line: string; culture: Culture; ref: string; sky?: string; hor?: string; water?: string;
+  /** The story in two or three sentences, from the source in ref. */
+  story?: string };
 export const MYTHS: Record<RealmName, Myth[]> = {
   calm: [
-    { title: "Hawaiki", line: "Clear water and a steady wind.", culture: "polynesian", ref: "The ancestral homeland in Māori and wider Polynesian oral tradition" },
-    { title: "Penglai", line: "The isle of the immortals rises from still water.", culture: "chinese", hor: "#fbe7c6", ref: "Sima Qian, Shiji: the voyage of Xu Fu to the isles of the immortals" },
-    { title: "Tír na nÓg", line: "The land of youth, green and bright.", culture: "celtic", water: "#2aa7a0", ref: "Laoi Oisín i dTír na nÓg, Fenian Cycle (Mícheál Coimín, c. 1750)" },
-    { title: "Dilmun", line: "The pure land, where no one grows old.", culture: "mesopotamian", hor: "#ffe2b0", water: "#28b0b8", ref: "Enki and Ninhursag, a Sumerian poem of the early 2nd millennium BCE" },
-    { title: "Buyan", line: "The island in the sea, and the white stone.", culture: "slavic", water: "#2e9fa8", ref: "East Slavic charms and tales of the isle of Buyan and the Alatyr stone" },
+    { title: "Hawaiki", story: "In Māori and wider Polynesian tradition, Hawaiki is the homeland the great voyaging canoes set out from, and where the spirits of the dead return. Navigators crossed the Pacific by reading stars, swells and the flight of birds.", line: "Clear water and a steady wind.", culture: "polynesian", ref: "The ancestral homeland in Māori and wider Polynesian oral tradition" },
+    { title: "Penglai", story: "Chinese tradition placed Penglai among the isles of the immortals in the eastern sea, where the herb of deathlessness grew. Sima Qian records that the First Emperor of Qin sent Xu Fu with a fleet to find it; he never came back.", line: "The isle of the immortals rises from still water.", culture: "chinese", hor: "#fbe7c6", ref: "Sima Qian, Shiji: the voyage of Xu Fu to the isles of the immortals" },
+    { title: "Tír na nÓg", story: "Niamh of the golden hair carried the hero Oisín over the sea to Tír na nÓg, the land of youth, where no one grows old. When he rode home to Ireland after what felt like three years, three hundred had passed; he touched the ground and became an old man.", line: "The land of youth, green and bright.", culture: "celtic", water: "#2aa7a0", ref: "Laoi Oisín i dTír na nÓg, Fenian Cycle (Mícheál Coimín, c. 1750)" },
+    { title: "Dilmun", story: "In the Sumerian poem Enki and Ninhursag, Dilmun is a pure, bright land where the lion does not kill and no one says “I am old”. Enki gives it fresh water from the ground. Historians link the name with Bahrain and the Gulf coast.", line: "The pure land, where no one grows old.", culture: "mesopotamian", hor: "#ffe2b0", water: "#28b0b8", ref: "Enki and Ninhursag, a Sumerian poem of the early 2nd millennium BCE" },
+    { title: "Buyan", story: "East Slavic charms open with the island: “On the sea, on the ocean, on the island of Buyan…”. On it lies Alatyr, the white stone at the centre of the world, and in some tales the hidden death of Koschei the Deathless.", line: "The island in the sea, and the white stone.", culture: "slavic", water: "#2e9fa8", ref: "East Slavic charms and tales of the isle of Buyan and the Alatyr stone" },
   ],
   stress: [
-    { title: "The Strait of Scylla", line: "Rough water between the rocks.", culture: "greek", ref: "Homer, Odyssey, Book 12" },
-    { title: "Rán's Net", line: "The sea goddess casts her net over the waves.", culture: "norse", ref: "Prose Edda, Skáldskaparmál: Rán catches drowning sailors in her net" },
-    { title: "Susanoo's Storm", line: "The storm god tears at the sky.", culture: "japanese", ref: "Kojiki (712 CE): Susanoo's rampage, before Amaterasu hides in the cave" },
-    { title: "The Clashing Rocks", line: "Two cliffs slam shut on the passage.", culture: "greek", ref: "Apollonius of Rhodes, Argonautica, Book 2: the Symplegades" },
-    { title: "Tiamat's Deep", line: "The salt sea of chaos churns.", culture: "mesopotamian", sky: "#3a4150", water: "#1f3d4a", ref: "Enūma Eliš, the Babylonian creation epic, Tablets I-IV" },
+    { title: "The Strait of Scylla", story: "Circe warns Odysseus that the strait runs between Scylla, a six-headed monster in a cliff cave, and Charybdis, a whirlpool that swallows the sea three times a day. He hugs Scylla's side and loses six men rather than risk the whole ship.", line: "Rough water between the rocks.", culture: "greek", ref: "Homer, Odyssey, Book 12" },
+    { title: "Rán's Net", story: "In Norse myth Rán, wife of the sea giant Ægir, gathers drowning sailors in her net; their nine daughters are the waves. In Friðþjófs saga, sailors carry gold so as not to come to her hall empty-handed.", line: "The sea goddess casts her net over the waves.", culture: "norse", ref: "Prose Edda, Skáldskaparmál: Rán catches drowning sailors in her net" },
+    { title: "Susanoo's Storm", story: "In the Kojiki, Susanoo, god of storms, rampages through the High Plain of Heaven, wrecking his sister Amaterasu's rice fields and weaving hall. The sun goddess hides in the Rock Cave of Heaven and the world goes dark until the gods draw her out.", line: "The storm god tears at the sky.", culture: "japanese", ref: "Kojiki (712 CE): Susanoo's rampage, before Amaterasu hides in the cave" },
+    { title: "The Clashing Rocks", story: "The Symplegades were two cliffs at the mouth of the Black Sea that crashed together on anything between them. On Phineus's advice the Argonauts first sent a dove through; it lost only tail feathers, and the Argo rowed through on the rebound. After that the rocks stood still.", line: "Two cliffs slam shut on the passage.", culture: "greek", ref: "Apollonius of Rhodes, Argonautica, Book 2: the Symplegades" },
+    { title: "Tiamat's Deep", story: "In the Enūma Eliš, Tiamat, the salt sea, rises against the younger gods with an army of monsters. Marduk drives the winds into her, splits her body in two, and makes the sky and the earth from the halves.", line: "The salt sea of chaos churns.", culture: "mesopotamian", sky: "#3a4150", water: "#1f3d4a", ref: "Enūma Eliš, the Babylonian creation epic, Tablets I-IV" },
   ],
   anxiety: [
-    { title: "The Isle of Avalon", line: "Fog hides the way.", culture: "celtic", ref: "Geoffrey of Monmouth, Vita Merlini (c. 1150): the Isle of Apples" },
-    { title: "The Sea of the Umibōzu", line: "Something vast moves under the fog.", culture: "japanese", water: "#3f5660", ref: "Japanese yōkai lore recorded in the Edo period" },
-    { title: "The Edge of Erebus", line: "Darkness gathers at the world's edge.", culture: "greek", sky: "#6d7880", ref: "Hesiod, Theogony: Erebus and Night born from Chaos" },
-    { title: "The Qalupalik's Shore", line: "Something waits under the ice edge.", culture: "inuit", hor: "#9db3bb", water: "#2e4a52", ref: "Inuit oral tradition: the sea creature that takes children who stray to the floe edge" },
+    { title: "The Isle of Avalon", story: "In Geoffrey of Monmouth's Vita Merlini, the Isle of Apples bears fruit by itself and is ruled by Morgen and her eight sisters, skilled in healing. After his last battle the wounded Arthur is carried there to be cured.", line: "Fog hides the way.", culture: "celtic", ref: "Geoffrey of Monmouth, Vita Merlini (c. 1150): the Isle of Apples" },
+    { title: "The Sea of the Umibōzu", story: "Edo-period accounts tell of the umibōzu, a vast dark shape with a round, shaven-looking head that rises from a calm sea at night and can capsize boats. Some tellings say it asks for a barrel; sailors hand over one with no bottom, so it cannot fill the boat.", line: "Something vast moves under the fog.", culture: "japanese", water: "#3f5660", ref: "Japanese yōkai lore recorded in the Edo period" },
+    { title: "The Edge of Erebus", story: "In Hesiod's Theogony, Chaos comes first, and from it Erebus, the darkness, and black Night. Night, joined with Erebus, gives birth to Aether, the bright upper air, and to Day.", line: "Darkness gathers at the world's edge.", culture: "greek", sky: "#6d7880", ref: "Hesiod, Theogony: Erebus and Night born from Chaos" },
+    { title: "The Qalupalik's Shore", story: "In Inuit oral tradition the qalupalik lives in the sea under the ice, with long hair and green skin, and hums when she is near. She takes children who wander to the floe edge, carrying them off in her amauti. The story keeps children away from dangerous ice.", line: "Something waits under the ice edge.", culture: "inuit", hor: "#9db3bb", water: "#2e4a52", ref: "Inuit oral tradition: the sea creature that takes children who stray to the floe edge" },
   ],
   anger: [
-    { title: "Muspelheim", line: "Fire on the water.", culture: "norse", ref: "Prose Edda, Gylfaginning: the realm of fire in the south" },
-    { title: "Pele's Fire", line: "Lava meets the sea.", culture: "polynesian", hor: "#ff8a3d", ref: "Hawaiian chants of Pele and her sister Hiʻiaka" },
-    { title: "The Burning of Lanka", line: "Hanuman's fire sweeps the city.", culture: "hindu", sky: "#6a2410", ref: "Vālmīki, Rāmāyaṇa, Sundara Kāṇḍa" },
-    { title: "Sedna's Storm", line: "The sea mother is angry and the hunt is gone.", culture: "inuit", sky: "#2a3340", hor: "#7a8fa0", water: "#24414e", ref: "Inuit oral tradition: Sedna is calmed when a shaman combs her hair" },
+    { title: "Muspelheim", story: "In Snorri's Gylfaginning, Muspelheim is the bright, burning realm in the south, guarded by the giant Surtr with a flaming sword. At Ragnarök he rides out and his fire consumes the world.", line: "Fire on the water.", culture: "norse", ref: "Prose Edda, Gylfaginning: the realm of fire in the south" },
+    { title: "Pele's Fire", story: "In Hawaiian chants, Pele, goddess of fire and volcanoes, came across the sea from Kahiki and made her home in the crater of Kīlauea. In the epic of her sister Hiʻiaka, Pele grows angry that Hiʻiaka is slow to return and burns her beloved lehua groves.", line: "Lava meets the sea.", culture: "polynesian", hor: "#ff8a3d", ref: "Hawaiian chants of Pele and her sister Hiʻiaka" },
+    { title: "The Burning of Lanka", story: "In the Sundara Kāṇḍa of Vālmīki's Rāmāyaṇa, Hanuman leaps the ocean to Lanka to find Sītā. Captured, his tail is set alight; he breaks free and leaps from roof to roof, setting the city ablaze.", line: "Hanuman's fire sweeps the city.", culture: "hindu", sky: "#6a2410", ref: "Vālmīki, Rāmāyaṇa, Sundara Kāṇḍa" },
+    { title: "Sedna's Storm", story: "In Inuit oral tradition, Sedna is the mother of the sea animals and lives at the bottom of the sea. When she is angry she keeps the animals and the people go hungry; a shaman travels down to her and combs and braids her hair, which she cannot do herself, and she lets them go.", line: "The sea mother is angry and the hunt is gone.", culture: "inuit", sky: "#2a3340", hor: "#7a8fa0", water: "#24414e", ref: "Inuit oral tradition: Sedna is calmed when a shaman combs her hair" },
   ],
   low_mood: [
-    { title: "The Island of the Ka", line: "Grey sky, still water.", culture: "egyptian", ref: "The Tale of the Shipwrecked Sailor, Middle Kingdom (Papyrus Hermitage 1115)" },
-    { title: "The Waters of Lethe", line: "The river of forgetting runs grey.", culture: "greek", ref: "Plato, Republic, Book 10: the Myth of Er" },
-    { title: "The Road to Mictlān", line: "The long road through the land of the dead.", culture: "aztec", sky: "#4d4a58", ref: "Florentine Codex, Book 3 (Bernardino de Sahagún, 16th century)" },
-    { title: "Kitezh", line: "Bells ring under the lake.", culture: "slavic", water: "#3b4c52", ref: "The legend of Kitezh and Lake Svetloyar, in the 18th-century Kitezh Chronicle" },
-    { title: "The Descent to Kur", line: "Seven gates, and the light grows thin.", culture: "mesopotamian", sky: "#3a3640", ref: "Inanna's Descent to the Netherworld, a Sumerian poem" },
+    { title: "The Island of the Ka", story: "In the Middle Kingdom Tale of the Shipwrecked Sailor, a sailor is washed up alone on an island ruled by a great serpent who has lost all its kin. The serpent comforts him and foretells his rescue; when he leaves, the island sinks back into the waves.", line: "Grey sky, still water.", culture: "egyptian", ref: "The Tale of the Shipwrecked Sailor, Middle Kingdom (Papyrus Hermitage 1115)" },
+    { title: "The Waters of Lethe", story: "In Plato's Myth of Er, souls about to be reborn cross the hot, dry plain of Lethe and drink from the River of Unmindfulness; they forget everything they have seen. Er, who is not allowed to drink, returns to life and tells it.", line: "The river of forgetting runs grey.", culture: "greek", ref: "Plato, Republic, Book 10: the Myth of Er" },
+    { title: "The Road to Mictlān", story: "In the Florentine Codex, most of the dead travel for four years through the levels of the underworld to Mictlān, the realm of Mictlantecuhtli, past mountains that crash together and winds of knives. A dog carries them across the last river.", line: "The long road through the land of the dead.", culture: "aztec", sky: "#4d4a58", ref: "Florentine Codex, Book 3 (Bernardino de Sahagún, 16th century)" },
+    { title: "Kitezh", story: "The Kitezh Chronicle tells that when Batu Khan's army came, the town of Kitezh sank beneath the waters of Lake Svetloyar and was never taken. It is said that on quiet nights the faithful can still hear its bells.", line: "Bells ring under the lake.", culture: "slavic", water: "#3b4c52", ref: "The legend of Kitezh and Lake Svetloyar, in the 18th-century Kitezh Chronicle" },
+    { title: "The Descent to Kur", story: "In the Sumerian poem, Inanna descends to Kur, the underworld ruled by her sister Ereshkigal. At each of seven gates she gives up a garment or jewel; she arrives bare and is struck dead. Enki's envoys bring her back to life.", line: "Seven gates, and the light grows thin.", culture: "mesopotamian", sky: "#3a3640", ref: "Inanna's Descent to the Netherworld, a Sumerian poem" },
   ],
   drowsy: [
-    { title: "Ryūgū-jō", line: "Night, and the sea goes quiet.", culture: "japanese", ref: "Urashima Tarō, first recorded in the Nihon Shoki (720 CE)" },
-    { title: "The Isle of Hypnos", line: "Poppies by the cave of the god of sleep.", culture: "greek", ref: "Homer, Iliad, Book 14; Hesiod, Theogony" },
-    { title: "The Dream of Huaxu", line: "The Yellow Emperor's dream country.", culture: "chinese", sky: "#141a3a", ref: "Liezi, chapter 2: the Yellow Emperor dreams of Huaxu" },
-    { title: "Utnapishtim's Island", line: "Stay awake seven nights, if you can.", culture: "mesopotamian", sky: "#1a1f3d", ref: "Epic of Gilgamesh, Tablet XI" },
+    { title: "Ryūgū-jō", story: "Urashima Tarō frees a turtle and is carried to Ryūgū-jō, the Dragon Palace under the sea. When he goes home with a box he was told never to open, centuries have passed; he opens it and grows old at once.", line: "Night, and the sea goes quiet.", culture: "japanese", ref: "Urashima Tarō, first recorded in the Nihon Shoki (720 CE)" },
+    { title: "The Isle of Hypnos", story: "In the Iliad, Hera persuades Hypnos, Sleep, to lull Zeus; Hesiod makes Sleep and Death twin children of Night. Ovid sets Sleep's cave where poppies grow at the door and the river of forgetting murmurs.", line: "Poppies by the cave of the god of sleep.", culture: "greek", ref: "Homer, Iliad, Book 14; Hesiod, Theogony" },
+    { title: "The Dream of Huaxu", story: "In the Liezi, the Yellow Emperor dreams of Huaxu, a land with no rulers and no cravings, where people walk on air and fire and water cannot harm them. He wakes, and governs by what the dream taught.", line: "The Yellow Emperor's dream country.", culture: "chinese", sky: "#141a3a", ref: "Liezi, chapter 2: the Yellow Emperor dreams of Huaxu" },
+    { title: "Utnapishtim's Island", story: "In Tablet XI of the Epic of Gilgamesh, Utnapishtim, who survived the flood, lives on a far island. He tells Gilgamesh he may win eternal life if he stays awake six days and seven nights; Gilgamesh falls asleep at once.", line: "Stay awake seven nights, if you can.", culture: "mesopotamian", sky: "#1a1f3d", ref: "Epic of Gilgamesh, Tablet XI" },
   ],
 };
 
@@ -581,7 +583,7 @@ export class World {
   private controls!: OrbitControls;
   private specV: WorldSpec = validateSpec(DEFAULT_SPEC);
   private terrain = new Terrain(this.specV);
-  private chunks = new Map<string, { mesh: THREE.Mesh; features: number; lod: number }>();
+  private chunks = new Map<string, { mesh: THREE.Mesh; features: number; lod: number; solids: Float32Array }>();
   // chunk building runs in a Web Worker when one can be started (chunkworker.ts); otherwise on this thread
   private worker: Worker | null = null;
   private gen = 0;                                    // world generation: replies for an older world are dropped
@@ -780,9 +782,72 @@ export class World {
     this.renderer.xr.enabled = true;
     this.scene.add(this.rig);
     this.rig.add(this.camera);
+    // comfort vignette: in a headset, walking by focus narrows the edges of the view (less motion sickness)
+    const vg = new THREE.Mesh(new THREE.RingGeometry(0.34, 2.2, 48, 1), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0, depthTest: false, depthWrite: false }));
+    vg.position.set(0, 0, -0.5); vg.renderOrder = 10; vg.visible = false; vg.frustumCulled = false;
+    this.camera.add(vg);
+    this.vignette = vg;
     this.ok = true;
     this.last = performance.now();
     this.renderer.setAnimationLoop(t => this.frame(t));
+    return true;
+  }
+
+  // ---------------------------------------------------------------- phone VR: any phone, with or without a viewer
+  /** "look": turn the phone to look around (a window into the world). "stereo": the screen splits into two eyes
+   * for a slide-in phone viewer (Cardboard-style); turning your head turns the view. Works where WebXR doesn't
+   * (iPhone Safari, older Android) because it needs only the phone's orientation sensor. */
+  phoneMode: "off" | "look" | "stereo" = "off";
+  private orient: { a: number; b: number; g: number } | null = null;
+  private orientYaw0: number | null = null;
+  private stereo = new THREE.StereoCamera();
+  private onOrient = (e: DeviceOrientationEvent) => {
+    if (e.alpha === null || e.beta === null || e.gamma === null) return;
+    this.orient = { a: e.alpha, b: e.beta, g: e.gamma };
+  };
+  /** Turn phone VR on or off. Call from a tap (iOS asks for motion permission then). Returns an error message or null. */
+  async setPhoneMode(mode: "off" | "look" | "stereo"): Promise<string | null> {
+    if (mode !== "off") {
+      const D = (window as unknown as { DeviceOrientationEvent?: { requestPermission?: () => Promise<string> } }).DeviceOrientationEvent;
+      if (!D) return "This device has no motion sensor the browser can read.";
+      let asked: "granted" | "refused" | "none" = "none";
+      if (typeof D.requestPermission === "function") {
+        try { asked = (await D.requestPermission()) === "granted" ? "granted" : "refused"; } catch { asked = "refused"; }
+      }
+      window.addEventListener("deviceorientation", this.onOrient);
+      if (asked === "refused" && !this.orient) {   // some browsers answer "denied" yet still send readings: wait briefly for one
+        await new Promise(r => setTimeout(r, 1200));
+        if (!this.orient) {
+          window.removeEventListener("deviceorientation", this.onOrient);
+          return "Motion access was declined or needs a tap first. Allow motion in the browser settings to look around by moving the phone.";
+        }
+      }
+      this.orientYaw0 = null;
+      if (this.viewMode !== "deck" && !this.ashore) this.setViewMode("deck");
+    } else {
+      window.removeEventListener("deviceorientation", this.onOrient);
+      this.orient = null;
+    }
+    this.phoneMode = mode;
+    if (mode === "stereo" && this.ok && !this.vrHud) this.buildVrHud();
+    if (this.vrHud && !this.inVR) this.vrHud.mesh.visible = mode === "stereo";   // the deck dashboard, as in a headset
+    if (this.renderer && mode !== "stereo") { this.renderer.setScissorTest(false); this.resize(); }
+    return null;
+  }
+  /** Face forward again (the direction the phone points becomes straight ahead). */
+  recentrePhone() { this.orientYaw0 = null; }
+  private static readonly Q_TILT = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));   // -90° about X: the camera looks out of the back of the phone
+  /** Camera orientation from the phone's sensor (the standard device-orientation to camera mapping), with the yaw
+   * at the moment phone VR began taken as straight ahead. */
+  private phoneQuaternion(out: THREE.Quaternion): boolean {
+    const o = this.orient;
+    if (!o) return false;
+    const d = Math.PI / 180, scr = (window.screen?.orientation?.angle ?? (window as unknown as { orientation?: number }).orientation ?? 0) * d;
+    const eu = new THREE.Euler(o.b * d, o.a * d, -o.g * d, "YXZ");
+    out.setFromEuler(eu).multiply(World.Q_TILT).multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), -scr));
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(out), yaw = Math.atan2(-fwd.x, -fwd.z);
+    if (this.orientYaw0 === null) this.orientYaw0 = yaw;
+    out.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -this.orientYaw0));
     return true;
   }
 
@@ -1320,6 +1385,8 @@ export class World {
   /** The lantern's light on the deck and sails (always in the scene, so adding it never recompiles a material),
    * the foam wake (a stern trail and the two arms of the bow wave) and spray thrown up at the bow. */
   private foamMat: THREE.MeshBasicMaterial | null = null;
+  private vignette: THREE.Mesh | null = null;
+  private vignetteK = 0;
   private buildWake() {
     this.lanternLight = new THREE.PointLight(0xffc46b, 0, 12, 1.5);
     this.lanternLight.position.set(0.3, MAST + 0.35, 0);
@@ -1454,6 +1521,8 @@ export class World {
   /** The tradition new waters take on: the current realm's (Greek on the open sea). */
   private cultureNow(): Culture { return this.myth?.culture ?? "greek"; }
   private myth: Myth | null = null;   // the myth drawn for the current realm
+  /** The myth of the sea you are in now (null on the open sea), for its story card. */
+  get currentMyth(): Myth | null { return this.realmName ? this.myth ?? MYTHS[this.realmName][0] : null; }
 
   /** Discover landmarks the explorer comes close to; choose the next one to head for. */
   private updateVoyage(dt: number) {
@@ -1702,7 +1771,7 @@ export class World {
     const mesh = new THREE.Mesh(geom, [this.chunkMat, this.leafMat]);
     mesh.matrixAutoUpdate = false;
     this.scene.add(mesh);
-    this.chunks.set(key, { mesh, features: g.features, lod });
+    this.chunks.set(key, { mesh, features: g.features, lod, solids: g.solids ?? new Float32Array(0) });
   }
 
   private onChunk(m: { gen: number; key: string; cx: number; cz: number; lod: number; g: ChunkGeometry }) {
@@ -1967,7 +2036,7 @@ export class World {
       this.lookYaw -= ((K.has("lookLeft") ? 1 : 0) - (K.has("lookRight") ? 1 : 0)) * 1.6 * dt;
       this.lookPitch = clamp(this.lookPitch + ((K.has("lookUp") ? 1 : 0) - (K.has("lookDown") ? 1 : 0)) * 1.1 * dt, -1.2, 1.1);
       this.camera.position.set(0, 1.6, 0);
-      this.camera.rotation.set(this.lookPitch, -this.lookYaw, 0, "YXZ");
+      if (this.phoneMode === "off" || !this.phoneQuaternion(this.camera.quaternion)) this.camera.rotation.set(this.lookPitch, -this.lookYaw, 0, "YXZ");
     }
     if (!firstPerson) this.controls.update();
     const eye = firstPerson ? this.rig.position : this.camera.position;   // in VR the camera's own position is relative to the rig
@@ -1987,7 +2056,7 @@ export class World {
       this.ship.rotation.set(roll, -this.heading, pitch, "YXZ");
       this.ship.updateMatrixWorld();
       this.orb.position.set(0.3, MAST + 0.35, 0).applyMatrix4(this.ship.matrixWorld);
-      if (this.inVR) { this.placeRig(); this.updateVrHud(dt); }
+      if (this.inVR) { this.placeRig(); this.updateVrHud(dt); } else if (this.phoneMode === "stereo") this.updateVrHud(dt);
       else if (this.deckView) this.placeRig();
       this.orb.scale.setScalar(0.3);   // the flame inside the masthead lantern's cage
       this.updateShipLook(dt);
@@ -2289,6 +2358,7 @@ export class World {
       void m;
     }
     if (!this.ashore) {
+      if (this.vignetteK > 0) { this.walkSpeedNow = 0; this.updateVignette(dt); }
       this.landT -= dt;
       if (this.landT <= 0) {
         this.landT = 0.5;
@@ -2313,13 +2383,21 @@ export class World {
     if (n < 0.2) { dx = Math.cos(this.walk.yaw); dz = Math.sin(this.walk.yaw); } else { dx /= n; dz /= n; }
     let moved = 0;
     if (sp !== 0) {
+      const step = Math.abs(sp * dt), g0 = T.surface(this.walk.x, this.walk.z);
+      const stuck = this.solidAt(this.walk.x, this.walk.z);   // landed inside a trunk's margin: let the walker out
+      const free = (x: number, z: number) => {
+        const g1 = T.surface(x, z);
+        return g1 > T.waterY + 0.12 && g1 - g0 <= 1.0 * step + 0.05 && (stuck || !this.solidAt(x, z));
+      };
       const nx = this.walk.x + dx * sp * dt, nz = this.walk.z + dz * sp * dt;
-      const g0 = T.surface(this.walk.x, this.walk.z), g1 = T.surface(nx, nz), step = Math.abs(sp * dt);
-      const wet = g1 <= T.waterY + 0.12, cliff = g1 - g0 > 1.0 * step + 0.05;
-      if (wet && this.walkedFar && Math.hypot(nx - this.landing.x, nz - this.landing.z) < 8) { this.board(); return; }   // into the shallows at the landing: aboard
-      if (!wet && !cliff) { this.walk.x = nx; this.walk.z = nz; moved = step; }
+      if (T.surface(nx, nz) <= T.waterY + 0.12 && this.walkedFar && Math.hypot(nx - this.landing.x, nz - this.landing.z) < 8) { this.board(); return; }   // into the shallows at the landing: aboard
+      // blocked straight ahead (a trunk, a stone, a cliff): slide along it instead of stopping dead
+      if (free(nx, nz)) { this.walk.x = nx; this.walk.z = nz; moved = step; }
+      else if (Math.abs(dx) > 0.2 && free(nx, this.walk.z)) { this.walk.x = nx; moved = Math.abs(dx) * step; }
+      else if (Math.abs(dz) > 0.2 && free(this.walk.x, nz)) { this.walk.z = nz; moved = Math.abs(dz) * step; }
     }
     this.walkSpeedNow = moved / Math.max(dt, 1e-6);
+    this.updateVignette(dt);
     if (Math.hypot(this.walk.x - this.landing.x, this.walk.z - this.landing.z) > 12) this.walkedFar = true;
     const g = T.surface(this.walk.x, this.walk.z);
     this.walkY += (g - this.walkY) * Math.min(1, dt * 8);
@@ -2341,6 +2419,31 @@ export class World {
     this.clearT = 0;
     const k = this.dwell.feed(dt, still, v, a);
     if (k) this.imprint(k);
+  }
+
+  /** Fades the comfort vignette in while walking in a headset (up to 0.6 opacity) and out when you stop. */
+  private updateVignette(dt: number) {
+    const vg = this.vignette;
+    if (!vg) return;
+    const want = this.inVR && this.ashore ? Math.min(1, this.walkSpeedNow / 2.4) : 0;
+    this.vignetteK += (want - this.vignetteK) * Math.min(1, dt * 4);
+    (vg.material as THREE.MeshBasicMaterial).opacity = 0.6 * this.vignetteK;
+    vg.visible = this.vignetteK > 0.01;
+  }
+
+  /** Whether a walker of radius r at (x, z) would stand inside a trunk, stone or ruin (from the chunks around it). */
+  private solidAt(x: number, z: number, r = 0.25): boolean {
+    const cx = Math.floor(x / CHUNK), cz = Math.floor(z / CHUNK);
+    for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) {
+      const c = this.chunks.get(`${cx + dx},${cz + dz}`);
+      if (!c) continue;
+      const S = c.solids;
+      for (let k = 0; k < S.length; k += 3) {
+        const ex = S[k] - x, ez = S[k + 1] - z, rr = S[k + 2] + r;
+        if (ex * ex + ez * ez < rr * rr) return true;
+      }
+    }
+    return false;
   }
 
   /** Leave a mark of this kind a couple of steps ahead of where you stand. Returns it, or null (too close to another,
@@ -3027,8 +3130,22 @@ export class World {
     } else this.updateArm();
     if (!this.paused && !vr) this.adapt(dt);   // the headset sets its own resolution
     this.lastRender = t;
-    if (this.mode === "world") this.renderer.render(this.scene, this.camera);
+    if (this.mode === "world" && this.phoneMode === "stereo" && !vr) this.renderStereo();
+    else if (this.mode === "world") this.renderer.render(this.scene, this.camera);
     else this.renderer.render(this.armScene, this.armCamera);
+  }
+
+  /** Split screen for a phone viewer: left and right eyes 64 mm apart, each half of the screen. */
+  private renderStereo() {
+    const r = this.renderer, size = r.getSize(new THREE.Vector2()), w = Math.floor(size.x / 2), hgt = size.y;
+    this.camera.updateMatrixWorld();
+    this.stereo.eyeSep = 0.064;
+    this.stereo.aspect = 0.5;
+    this.stereo.update(this.camera);
+    r.setScissorTest(true);
+    r.setScissor(0, 0, w, hgt); r.setViewport(0, 0, w, hgt); r.render(this.scene, this.stereo.cameraL);
+    r.setScissor(w, 0, w, hgt); r.setViewport(w, 0, w, hgt); r.render(this.scene, this.stereo.cameraR);
+    r.setScissorTest(false); r.setViewport(0, 0, size.x, hgt);
   }
 
   private adapt(dt: number) {

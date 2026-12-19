@@ -2,6 +2,10 @@
 
   python -m emotif.server                     # http://localhost:8000
   python -m emotif.server --host 0.0.0.0      # reachable from a tablet on the same network
+  python -m emotif.server --host 0.0.0.0 --https   # a VR headset or phone on the network can enter VR (needs HTTPS)
+
+Headset viewer: this computer decodes the EEG (Cortex, Muse, OpenBCI...) in the app; a headset browser opens
+https://<this computer's address>:8000/?voyage&viewer and draws the world from the decoded state the server relays.
 
 Everything binds to localhost by default: EEG is health data and the arm is a physical device.
 """
@@ -170,9 +174,23 @@ class Hub:
                 self.arm.set_target(msg["x"], msg["y"], msg["z"], msg.get("t", roarm.INIT["t"]))
                 if self.rec and msg.get("log"):
                     self.rec.event("arm_target", json.dumps({k: msg[k] for k in ("x", "y", "z", "t") if k in msg}))
+        elif t == "relay":               # decoded state for headset viewers: forwarded, never stored
+            out = relay_message(msg)
+            if out:
+                await self.broadcast_others(ws, out)
         elif t == "ping":
             return {"type": "pong", "t": msg.get("t")}
         return None
+
+    async def broadcast_others(self, sender, msg):
+        data = json.dumps(msg, separators=(",", ":"))
+        for ws in list(self.clients):
+            if ws is sender:
+                continue
+            try:
+                await ws.send_str(data)
+            except (ConnectionResetError, RuntimeError):
+                self.clients.discard(ws)
 
     async def ws(self, request):
         ws = web.WebSocketResponse(heartbeat=20, max_msg_size=8 * 1024 * 1024)
@@ -193,6 +211,37 @@ class Hub:
         finally:
             self.clients.discard(ws)
         return ws
+
+
+RELAY_STATES = {"calm", "stress", "anxiety", "anger", "low_mood", "drowsy"}
+
+
+def relay_message(msg):
+    """The decoded state a viewer needs, checked and clipped: affect -1..1, the focus/relax command, the personal
+    state, and the world seed (so both devices sail the same islands). Anything else in the message is dropped;
+    None if it is malformed."""
+    def num(k, lo, hi, default=None):
+        v = msg.get(k, default)
+        if v is None:
+            return None
+        v = float(v)
+        if v != v or v in (float("inf"), float("-inf")):
+            raise ValueError(k)
+        return min(hi, max(lo, v))
+    try:
+        cmd = msg.get("cmd")
+        st = msg.get("st")
+        seed = msg.get("seed")
+        out = {"type": "relay", "calibrated": bool(msg.get("calibrated", False)),
+               "v": num("v", -1, 1, 0.0), "a": num("a", -1, 1, 0.0),
+               "cmd": cmd if cmd in ("focus", "relax") else None, "lvl": num("lvl", -3, 3, 0.0),
+               "held": bool(msg.get("held", False)), "st": st if st in RELAY_STATES else None,
+               "live": bool(msg.get("live", False)), "calm": num("calm", 0, 1, None)}
+        if isinstance(seed, int) and not isinstance(seed, bool) and 0 <= seed < 10**9:
+            out["seed"] = seed
+        return out
+    except (TypeError, ValueError):
+        return None
 
 
 _QA = None
@@ -425,15 +474,42 @@ def main(argv=None):
     p.add_argument("--sessions", default=SESSIONS)
     p.add_argument("--osc", default=None, metavar="HOST:PORT",
                    help="also send the decoded state as OSC over UDP (e.g. 127.0.0.1:8001 for the Unreal Engine 5 showcase)")
+    p.add_argument("--https", action="store_true",
+                   help="serve over HTTPS with a self-signed certificate (data/certs), so a headset browser on the network can enter VR")
     a = p.parse_args(argv)
     osc_target = osc.parse_target(a.osc) if a.osc else None
     os.makedirs(a.sessions, exist_ok=True)
     if a.host not in ("127.0.0.1", "localhost"):
         print("warning: listening beyond this computer. Anyone on the network can open the app and move the arm.")
-    print(f"Emotif {recorder.VERSION}: open http://localhost:{a.port}")
+    ssl_ctx = https_context() if a.https else None
+    scheme = "https" if ssl_ctx else "http"
+    print(f"Emotif {recorder.VERSION}: open {scheme}://localhost:{a.port}")
+    if ssl_ctx and a.host not in ("127.0.0.1", "localhost"):
+        print(f"headset viewer: open {scheme}://<this computer's address>:{a.port}/?voyage&viewer on the headset "
+              "(accept the certificate warning once: the certificate is self-signed)")
     if osc_target:
         print(f"sending the decoded state as OSC to {osc_target[0]}:{osc_target[1]} (/emotif/state, /emotif/hold)")
-    web.run_app(build_app(Hub(sessions_dir=a.sessions, osc_target=osc_target)), host=a.host, port=a.port, print=None, shutdown_timeout=2)
+    web.run_app(build_app(Hub(sessions_dir=a.sessions, osc_target=osc_target)), host=a.host, port=a.port, print=None,
+                shutdown_timeout=2, ssl_context=ssl_ctx)
+
+
+def https_context(cert_dir=os.path.join(ROOT, "data", "certs")):
+    """A TLS context from data/certs/emotif.{crt,key}, made once with openssl if missing (self-signed, 825 days).
+    WebXR needs a secure page, and a headset reaching this computer by its network address isn't localhost."""
+    import shutil
+    import ssl
+    import subprocess
+    crt, key = os.path.join(cert_dir, "emotif.crt"), os.path.join(cert_dir, "emotif.key")
+    if not (os.path.exists(crt) and os.path.exists(key)):
+        if not shutil.which("openssl"):
+            raise SystemExit("--https needs openssl to make a certificate, or put your own as data/certs/emotif.crt and emotif.key")
+        os.makedirs(cert_dir, exist_ok=True)
+        subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "825", "-subj", "/CN=emotif.local",
+                        "-keyout", key, "-out", crt], check=True, capture_output=True)
+        os.chmod(key, 0o600)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(crt, key)
+    return ctx
 
 
 if __name__ == "__main__":

@@ -16,5 +16,5 @@ self.onmessage = (e: MessageEvent<Msg>) => {
   if (!terrain || m.gen !== gen) return;          // a job for a world that has since been replaced
   const g = buildChunk(terrain, m.cx, m.cz, m.mood, m.lod);
   (self as unknown as Worker).postMessage({ gen: m.gen, key: m.key, cx: m.cx, cz: m.cz, lod: m.lod, g },
-    [g.position.buffer, g.normal.buffer, g.color.buffer, g.extra.buffer, g.uv.buffer, g.index.buffer]);
+    [g.position.buffer, g.normal.buffer, g.color.buffer, g.extra.buffer, g.uv.buffer, g.index.buffer, g.solids.buffer]);
 };

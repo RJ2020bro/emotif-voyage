@@ -574,3 +574,15 @@ body.voyage .voy-start[hidden] { display: none; }
 body.voyage .stage::after { content: ""; position: absolute; inset: 0; z-index: 1; pointer-events: none;
   background: radial-gradient(ellipse 85% 80% at 50% 48%, rgba(0, 0, 0, 0) 58%, rgba(3, 6, 10, .32) 100%); }
 body.voyage .stage-tools, body.voyage .base-card { z-index: 3; }
+
+/* phone VR, split screen: only the world (and its deck dashboard) shows; a quiet exit at the top */
+body.phone-stereo .stage-tools, body.phone-stereo .mind-hud, body.phone-stereo .voy-brand, body.phone-stereo .world-map,
+body.phone-stereo .myth-card, body.phone-stereo .logbook, body.phone-stereo .voy-keys, body.phone-stereo .stage::before,
+body.phone-stereo .stage::after { display: none !important; }
+.phone-exit { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 6px 12px; border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, .25); background: rgba(8, 12, 16, .45); color: rgba(255, 255, 255, .8); font: 12px var(--font-sans); }
+.phone-exit[hidden] { display: none; }
+
+/* the sea's name opens its story */
+button.voy-sea { pointer-events: auto; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-shadow: inherit; }
+button.voy-sea:hover, button.voy-sea:focus-visible { text-decoration: underline; text-underline-offset: 3px; }

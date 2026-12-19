@@ -23,10 +23,10 @@ EEG ─▶ filter ─▶ face indices (blink, jaw) ─▶ artifact repair ─▶
 - **Regulation stages.** A negative state that holds for 2 s turns the current sea into a stage. Headwind slows the ship to 35 % until a calm meter fills, which only moves while your decoded calm is above a personal bar. The bar adapts (0.25–0.55), so the stage stays hard. A 6-breaths-per-minute pace runs through the swell, the ship's bob and the lantern.
 - **Brain-only control.** A selector sweeps port, ahead and starboard; sustained focus takes the highlighted move. Relaxing shortens sail. Near a dark landmark, focus kindles the lantern and relaxing sends the flame to light it. Control freezes whenever the face is active, so blinking or clenching does nothing.
 - **A ship that reflects you.** Sail colour follows the state, the sail reefs with the calm meter and billows with speed, and a gold band is added for every stage cleared. The hull takes on the build of the sea it enters: Norse prow, Polynesian outrigger, junk battens, Greek oculus, papyrus stern, skin hull.
-- **Twelve traditions, 24 myths, 23 kinds of monument.** Greek, Polynesian, Celtic, Norse, Egyptian, Japanese, Chinese, Hindu, Aztec, Mesopotamian, Inuit and Slavic seas. Tap any monument for a card on what it is, with its source.
+- **Twelve traditions, 27 myths, 23 kinds of monument.** Greek, Polynesian, Celtic, Norse, Egyptian, Japanese, Chinese, Hindu, Aztec, Mesopotamian, Inuit and Slavic seas. Tap any monument for a card on what it is, with its source; press `K` or tap the sea's name for the story behind the sea you are in.
 - **A sea you can hear.** Procedural sound with no recordings: the swell (which follows the breathing pace during a stage), foam along the hull, wind that rises with the storm, the hull's creak, soft bells when a stage begins, the gate opens or a lantern is lit, and a distant whale. `M` mutes.
 - **A living sea.** Foam wake and bow wave, spray at the stem, rigging and a pennant streaming in the wind, a caged masthead lantern that lights the deck at night, dolphins alongside when you are calm, and a humpback that sometimes surfaces, blows and dives. Each state regrades the sky: drowsy seas are true night with a moon, its path on the water, shooting stars and a glowing wake; storm seas go grey and take the sun off the water.
-- **Ashore: islands that remember you.** At an anchorage the ship heaves to and focus puts you ashore. On foot, sustained focus walks you where you look. Standing still while one state holds for 6 s leaves a lasting mark there: a blossom tree (calm), a lit standing stone (bright, engaged), a cairn (low, quiet) or stormglass (unsettled), which clears only when you come back and hold calm beside it. Marks are saved per world, and the start screen offers to return to your isles. Walk into the shallows at the landing to board.
+- **Ashore: islands that remember you.** At an anchorage the ship heaves to and focus puts you ashore. On foot, sustained focus walks you where you look. Standing still while one state holds for 6 s leaves a lasting mark there: a blossom tree (calm), a lit standing stone (bright, engaged), a cairn (low, quiet) or stormglass (unsettled), which clears only when you come back and hold calm beside it. Marks are saved per world, and the start screen offers to return to your isles. Walk into the shallows at the landing to board. Trees, rocks and ruins block the way on foot, and VR adds a comfort vignette while you walk.
 - **Logbook.** Seconds per stage (the learning curve), difficulty level and breathing-guide use, exported as CSV, and a chart of the voyage: each chapter in time order, the share of time in each state and every storm cleared.
 - **Yoked sham control.** Every real session is recorded window by window; a sham session replays one, so it has real pacing, stages and helm moves while the link to the present brain is cut. Traces can be exported and imported (Lab → How the world responds).
 
@@ -52,6 +52,9 @@ Or open `web/index.html` directly: the simulator, replay and the whole world run
 - **Emotiv Insight / EPOC X:** EMOTIV Launcher signed in → Lab → Setup → *Emotiv Insight / EPOC X* → your Cortex client ID and secret. Without a raw-EEG licence it falls back to Emotiv's band-power stream (the world and markers run; personal models need raw EEG).
 - **Muse, OpenBCI, 40 BrainFlow boards, LSL, EDF/CSV replay:** Lab → Setup. See `docs/HARDWARE.md`.
 - **VR:** open the live page in the headset's browser and press *VR*.
+- **Headset or phone as a viewer:** run `python -m emotif.server --host 0.0.0.0 --https` on the computer that reads the EEG and open Emotif there with the headset connected. On a Quest, or a phone, open `https://<that computer>:8000/?voyage&viewer` and accept the self-signed certificate once (WebXR needs HTTPS). The viewer receives the decoded state, brain control and world seed every window; no EEG leaves the computer.
+- **Phone VR:** on a phone, *Phone VR* turns the view as you move the phone; tap again for a split screen to slide into a Cardboard-style viewer. On Android, Chrome's own *VR* button also works with Cardboard viewers.
+- **Steady control:** a start-screen option that raises the focus/relax bar from 0.7 to 0.9 z. On 32 Insight recordings it cut unintended commands from 3.2 to 2.2 per minute in a simplified replay, at the cost of answering fewer deliberate ones (`docs/RESULTS.md` §3j).
 - **Older laptops:** Lab → World → *Performance mode* (lower resolution, nearer horizon). The renderer also adapts its resolution to hold 50–60 fps.
 
 | Key | |
@@ -64,6 +67,7 @@ Or open `web/index.html` directly: the simulator, replay and the whole world run
 | `F` | full screen |
 | `G` | go ashore / board |
 | `W` (ashore) | walk where you look |
+| `K` | the story of the current sea |
 
 ## Build and test
 ```bash

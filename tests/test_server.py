@@ -315,12 +315,39 @@ async def test_session_qa_endpoint(tmp):
     print("server: session check endpoint OK (pass, blink fail, bad id, still recording)")
 
 
+async def test_relay():
+    """Decoded state from the decoding page reaches a headset viewer, checked and clipped, and never echoes back."""
+    hub = server.Hub(sessions_dir=tempfile.mkdtemp())
+    async with TestClient(TestServer(server.build_app(hub))) as c:
+        dec = await c.ws_connect("/ws")
+        view = await c.ws_connect("/ws")
+        await asyncio.sleep(0.1)
+        await dec.send_str(json.dumps({"type": "relay", "calibrated": True, "v": 2.0, "a": -0.3, "cmd": "focus", "lvl": 1.2,
+                                       "st": "calm", "live": True, "calm": 0.8, "seed": 4242, "secret": "dropped"}))
+        got = await recv_until(view, "relay")
+        assert got == {"type": "relay", "calibrated": True, "v": 1.0, "a": -0.3, "cmd": "focus", "lvl": 1.2, "held": False,
+                       "st": "calm", "live": True, "calm": 0.8, "seed": 4242}, got
+        await dec.send_str(json.dumps({"type": "relay", "v": "nan?", "cmd": "fly"}))   # malformed: dropped
+        await dec.send_str(json.dumps({"type": "relay", "calibrated": False, "cmd": "fly", "st": "bliss", "seed": True}))
+        got = await recv_until(view, "relay")
+        assert got["calibrated"] is False and got["cmd"] is None and got["st"] is None and "seed" not in got, got
+        try:
+            m = await dec.receive(timeout=0.3)
+            assert json.loads(m.data).get("type") != "relay", "the sender must not get its own relay back"
+        except asyncio.TimeoutError:
+            pass
+        await dec.close(); await view.close()
+    assert server.relay_message({"type": "relay", "v": float("nan")}) is None
+    print("relay OK: viewer receives the checked decoded state; malformed messages dropped; no echo")
+
+
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         asyncio.run(test_streaming_and_recording(tmp))
         asyncio.run(test_session_qa_endpoint(tmp))
     asyncio.run(test_arm_api())
     asyncio.run(test_osc_bridge())
+    asyncio.run(test_relay())
     test_governor_speed_limit()
     test_http_transport()
     test_serial_transport()

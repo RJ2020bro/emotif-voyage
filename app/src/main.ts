@@ -7,9 +7,9 @@ import { ArmController, INTENT_ACTIONS, INIT, type ArmMode } from "./arm";
 import { ServerLink, ServerDeviceSource, type SessionMeta, type ServerState } from "./server";
 import { Sonifier, Announcer } from "./sonify";
 import { CortexSource } from "./cortex";
-import { STATES, STATE_LABEL, calibrateStates, validateStates, type PersonalStates, type StateWindow } from "./states";
+import { STATES, STATE_LABEL, calibrateStates, validateStates, type PersonalStates, type StateName, type StateWindow } from "./states";
 import { CheckinAccumulator, MIN_DAYS, trends, type CheckinEntry } from "./checkin";
-import { AlphaControl } from "./interact";
+import { AlphaControl, type Command } from "./interact";
 import { Yoke, parseTrace, type YokeSample } from "./yoke";
 import { Ambience } from "./ambience";
 import { Simulator, CsvPlayback, MuseBluetooth, OpenBciSerial, SIM_MONTAGES, simBlockFor, type Source, type SourceSink, type SimMode } from "./sources";
@@ -47,6 +47,9 @@ const store = {
   get<T>(k: string, d: T): T { try { const v = localStorage.getItem("emotif." + k); return v === null ? d : JSON.parse(v) as T; } catch { return d; } },
   set(k: string, v: unknown) { try { localStorage.setItem("emotif." + k, JSON.stringify(v)); } catch { /* storage unavailable */ } },
 };
+/** "Steady" raises the focus/relax bar (research/control_threshold: 3.2 -> 2.2 unintended commands/min on 32 Insight recordings). */
+const STEADY_THRESHOLD = 0.9;
+const steadyControl = () => store.get<boolean>("steady", false) === true;
 const fmtSigned = (x: number) => (x >= 0 ? "+" : "−") + Math.abs(x).toFixed(2);
 const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 function seg(id: string, options: [string, string][], value: string, onChange: (v: string) => void): HTMLDivElement {
@@ -126,6 +129,12 @@ function fold(text: string, term: string, ...kids: (Node | null)[]): HTMLDetails
 // ------------------------------------------------------------------ app
 class App {
   link = new ServerLink();
+  /** Headset viewer (?viewer): another computer decodes the EEG; this page draws the world from the state the
+   * server relays (a phone or headset that can't run the EEG connection itself). */
+  viewer = new URLSearchParams(location.search).has("viewer");
+  private relayVA: { v: number; a: number } | null = null;
+  private relayAt = 0;
+  private lastBrain: { st: StateName | null; live: boolean; calm: number | null } = { st: null, live: false, calm: null };
   engine = new Engine();
   world = new World();
   director = new Director();
@@ -134,7 +143,7 @@ class App {
   csv = new CsvPlayback();
   muse = new MuseBluetooth();
   checkinAcc: CheckinAccumulator | null = null;
-  mind = new AlphaControl();
+  mind = new AlphaControl(steadyControl() ? STEADY_THRESHOLD : 0.7);
   yoke = new Yoke(0.25);
   ambience = new Ambience();   // yoked sham: records real sessions, replays one in place of the brain
   brainSeeded = false;
@@ -219,6 +228,8 @@ class App {
       this.world.onSound = c => this.ambience.cue(c);
       this.world.onPick = L => { if (L) this.showMythCard(L); else this.hideMythCard(); };
       void World.vrSupported().then(ok => { $("vrBtn").hidden = !ok; $("voyVR").hidden = !ok; });
+      // phones (touch screen + motion sensor) get phone VR, WebXR or not: iPhone Safari has no WebXR
+      $("phoneBtn").hidden = !(matchMedia("(pointer: coarse)").matches && "DeviceOrientationEvent" in window);
       const wantVoyage = new URLSearchParams(location.search).has("voyage") || store.get("voyage", VOYAGE_DEFAULT);
       if (wantVoyage) this.setVoyage(true, true);
       // overlays fade when the pointer rests, so the world is what you see
@@ -250,7 +261,8 @@ class App {
     this.go(store.get<View>("view", "live"));
     const serverUp = await this.link.detect();
     this.onServer(serverUp);
-    this.useSource("sim");
+    if (this.viewer) this.startViewer(serverUp);
+    else this.useSource("sim");
     this.loop();
     window.addEventListener("keydown", e => {
       if (e.key === "Escape" && this.arm.enabled) this.estop();
@@ -263,6 +275,7 @@ class App {
         else if (k === "f") this.toggleFullscreen();
         else if (k === "l") this.toggleLogbook();
         else if (k === "m") this.setAmbience(!this.soundOn);
+        else if (k === "k" && document.body.classList.contains("voyage")) this.showSeaStory();
         else if (k === "g" && document.body.classList.contains("voyage")) { if (this.world.toggleAshore()) this.hideMythCard(); }
         else if (k === "w" && this.world.ashore) { this.world.walkKey(true); e.preventDefault(); }
         else if (this.world.lookKey(e.code, true)) e.preventDefault();
@@ -349,6 +362,12 @@ class App {
   // ---------------------------------------------------------------- Voyage: the immersive shell
   /** Voyage hides the research app around the world: full-bleed sea, the deck view, a few quiet controls. "Lab"
    * returns to the full app. The choice is remembered in this browser. */
+  setSteady(on: boolean) {
+    store.set("steady", on);
+    this.mind.threshold = on ? STEADY_THRESHOLD : 0.7;
+    this.mind.reset();
+  }
+
   setVoyage(on: boolean, first = false) {
     document.body.classList.toggle("voyage", on);
     store.set("voyage", on);
@@ -371,6 +390,27 @@ class App {
     this.engine.resetCalibration(); this.world.clearStrata(); this.marker("recalibrate", "voyage");
     if (store.get("sound", true)) this.setAmbience(true);   // this click is the gesture that lets audio start
     $("liveViewport").focus?.();
+  }
+  /** Phone VR: off → move the phone to look around → split screen for a phone viewer → off. */
+  async cyclePhoneVR() {
+    const next = this.world.phoneMode === "off" ? "look" : this.world.phoneMode === "look" ? "stereo" : "off";
+    await this.setPhoneVR(next);
+  }
+  async setPhoneVR(mode: "off" | "look" | "stereo") {
+    const err = await this.world.setPhoneMode(mode);
+    if (err) { this.world.showToast(err, 0, "Phone VR", ""); return; }
+    document.body.classList.toggle("phone-stereo", mode === "stereo");
+    $("phoneExit").hidden = mode !== "stereo";
+    $("phoneBtn").textContent = mode === "off" ? "Phone VR" : mode === "look" ? "Split screen" : "Phone VR";
+    $("phoneBtn").setAttribute("aria-pressed", String(mode !== "off"));
+    if (mode === "stereo") {   // full screen, landscape, the phone goes in the viewer
+      try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed: the page still splits */ }
+      try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.("landscape"); } catch { /* not supported */ }
+      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward.", 5, "Phone VR", "");
+      setTimeout(() => this.world.recentrePhone(), 2500);
+    } else if (mode === "look") this.world.showToast("Move the phone to look around", 3, "Phone VR", "");
+    else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
+    if (mode !== "off") this.setDeck(true);
   }
   setDeck(on: boolean) {
     this.world.setViewMode(on ? "deck" : "chase");
@@ -501,6 +541,20 @@ class App {
     this.marker("landmark_card", { key: L.key, kind: L.kind });
   }
   hideMythCard() { $("mythCard").hidden = true; }
+  /** The story of the sea you are in: tap the sea's name, or K. */
+  showSeaStory() {
+    const M = this.world.currentMyth;
+    if (!M) { this.world.showToast("The open sea has no story yet. Sail on until a sea opens.", 3, "Lore", ""); return; }
+    const TRAD: Record<string, string> = { greek: "Greek", polynesian: "Polynesian", celtic: "Celtic", norse: "Norse", egyptian: "Egyptian", japanese: "Japanese",
+      chinese: "Chinese", hindu: "Hindu", aztec: "Aztec", mesopotamian: "Mesopotamian", inuit: "Inuit", slavic: "Slavic" };
+    $("mythKicker").textContent = `${TRAD[M.culture] ?? M.culture} · the sea you are in`;
+    $("mythTitle").textContent = M.title;
+    $("mythText").textContent = M.story ?? M.line;
+    $("mythRef").textContent = `Source: ${M.ref}`;
+    $("mythHint").textContent = "Esc to close";
+    $("mythCard").hidden = false;
+    this.marker("sea_story", { title: M.title });
+  }
 
   get soundOn(): boolean { return this.ambience.running && store.get("sound", true); }
 
@@ -626,7 +680,7 @@ class App {
             h("div", { class: "helm", id: "helm", hidden: true, "aria-label": "Brain helm: focus when your course is highlighted" },
               h("span", { "data-o": "port" }, "◀ Port"), h("span", { "data-o": "ahead" }, "▲ Full sail"), h("span", { "data-o": "starboard" }, "Starboard ▶"))),
 
-          h("div", { class: "voy-brand", "aria-live": "polite" }, h("span", { class: "voy-mark" }, "emotif"), h("span", { class: "voy-sea", id: "voySea" }, "The open sea")),
+          h("div", { class: "voy-brand", "aria-live": "polite" }, h("span", { class: "voy-mark" }, "emotif"), h("button", { class: "voy-sea", id: "voySea", type: "button", title: "The story of this sea (K)", onclick: () => this.showSeaStory() }, "The open sea")),
           h("div", { class: "stage-tools" },
             h("button", { class: "btn small", id: "recentreBtn", onclick: () => { this.world.focusArm(false); this.world.resumeAutoRotate(); } }, "Recentre"),
             h("button", { class: "btn small", id: "viewBtn", title: "Stand on the deck and look around, or follow the ship (V)", onclick: () => this.setDeck(this.world.viewMode !== "deck") }, "Deck view"),
@@ -635,7 +689,9 @@ class App {
             h("button", { class: "btn small", id: "soundBtn", "aria-pressed": "false", title: "Sea, wind and bells (M)", onclick: () => this.setAmbience(!this.soundOn) }, "Sound"),
             h("button", { class: "btn small", id: "fsBtn", title: "Full screen (F)", onclick: () => this.toggleFullscreen() }, "Full screen"),
             h("button", { class: "btn small", id: "vrBtn", hidden: true, title: "Stand on the deck in a VR headset (Meta Quest browser)", onclick: () => void this.toggleVR() }, "Enter VR"),
+            h("button", { class: "btn small", id: "phoneBtn", hidden: true, title: "Phone VR: move the phone to look around, or split the screen for a slide-in phone viewer", onclick: () => void this.cyclePhoneVR() }, "Phone VR"),
             h("button", { class: "btn small", id: "labBtn", title: "The full research app: headset setup, study, models, results", onclick: () => this.setVoyage(false) }, "Lab")),
+          h("button", { class: "phone-exit", id: "phoneExit", type: "button", hidden: true, onclick: () => void this.setPhoneVR("off") }, "Exit phone VR"),
           h("section", { class: "myth-card", id: "mythCard", hidden: true, "aria-live": "polite", "aria-labelledby": "mythTitle" },
             h("div", { class: "myth-kicker", id: "mythKicker" }, ""),
             h("h3", { class: "myth-title", id: "mythTitle" }, ""),
@@ -656,7 +712,10 @@ class App {
                 h("li", {}, h("kbd", {}, "Drag"), " or ", h("kbd", {}, "← →"), " look around"),
                 h("li", {}, h("kbd", {}, "Tap"), " a monument for its story"),
                 h("li", {}, h("kbd", {}, "V"), " view ", h("kbd", {}, "M"), " sound ", h("kbd", {}, "L"), " logbook"),
-                h("li", {}, h("kbd", {}, "G"), " go ashore or board ", h("kbd", {}, "W"), " walk")),
+                h("li", {}, h("kbd", {}, "G"), " go ashore or board ", h("kbd", {}, "W"), " walk ", h("kbd", {}, "K"), " the sea's story")),
+              h("label", { class: "voy-home", title: "Raises the focus/relax bar from 0.7 to 0.9 z. On 32 Insight recordings this cut unintended commands from 3.2 to 2.2 per minute, but answered fewer deliberate ones." },
+                h("input", { type: "checkbox", id: "voySteady", checked: steadyControl(), onchange: (e: Event) => this.setSteady((e.target as HTMLInputElement).checked) }),
+                h("span", {}, "Steady control (fewer accidental commands)")),
               h("label", { class: "voy-home", id: "voyHome", hidden: true },
                 h("input", { type: "checkbox", id: "voyHomeOn", checked: true }), h("span", { id: "voyHomeText" }, "Return to your isles")),
               h("p", { class: "voy-foot" }, "Starts with a simulated EEG stream until a headset is connected. Research build: human study in progress."))),
@@ -1502,8 +1561,55 @@ class App {
     this.paintWorldStatus();
   }
 
+  /** The brain-control line under the world: what the decoder's command does next, the helm, the storm meter.
+   * Driven by this computer's decoder, or by the relay on a headset viewer. */
+  paintMindHud(st: { level: number; command: Command | null; held: boolean }) {
+    const hud = $("mindHud");
+    hud.hidden = !this.world.interactive;
+    if (this.world.interactive) {
+      const L = Math.max(-1.5, Math.min(1.5, st.level)) / 1.5;
+      $("mindPos").style.width = `${Math.max(0, L) * 50}%`;
+      $("mindNeg").style.width = `${Math.max(0, -L) * 50}%`;
+      $("mindLabel").textContent = st.held ? "Face activity · holding" : st.command === "focus" ? "Focus" : st.command === "relax" ? "Relax" : "Steady";
+      this.world.gameOn = !this.runner.running;   // no game prompts during a study protocol
+      const W = this.world, rocks = W.aiming, S = W.stageInfo, lan = W.lantern, helm = W.helm;
+      const R = W.realm, seaText = R.name ? `${R.title} · ${STATE_LABEL[R.name as keyof typeof STATE_LABEL] ?? R.name}` : R.title;
+      if ($("voySea").textContent !== seaText) $("voySea").textContent = seaText;
+      hud.classList.toggle("task", rocks || !!lan);
+      hud.classList.toggle("in-stage", !!S && !rocks);
+      const shore = W.shoreAction, dw = W.dwellProgress, cl = W.clearing;
+      $("mindHint").textContent = rocks ? "Rocks ahead · focus to steer clear"
+        : W.ashore ? (cl !== null ? `Calm is clearing the stormglass · ${Math.round(cl * 100)} %`
+          : W.stormglassNear ? "Stormglass · stay calm here to clear it"
+          : dw !== null ? `Hold still · your mind is leaving a mark · ${Math.round(dw * 100)} %`
+          : W.walking ? "Walking · relax to stop"
+          : shore === "board" ? "Focus to walk · into the shallows to board"
+          : "Focus to walk where you look · stand still to leave a mark")
+        : shore === "land" && !lan ? "Land close by · focus to go ashore"
+        : S?.phase === "gate" ? "The way is open"
+        : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave")
+        : lan?.step === "kindle" ? `${lan.name} · focus to light the lantern`
+        : lan?.step === "send" ? `Relax to send the flame to ${lan.name}`
+        : W.sailTrim === "full" ? "Full sail" : W.sailTrim === "short" ? "Sail shortened"
+        : helm ? "Focus when your course lights up · relax to slow"
+        : `Sailing${W.goalName ? ` to ${W.goalName}` : ""}`;
+      const hl = $("helm");
+      hl.hidden = !helm || !!S;
+      if (helm) hl.querySelectorAll<HTMLElement>("span").forEach(x => x.classList.toggle("on", x.dataset.o === helm));
+      $("stageName").hidden = $("stageMeter").hidden = !S || rocks;
+      $("breathDot").hidden = !S || S.phase !== "storm" || rocks;
+      if (S) {
+        $("stageName").textContent = S.title;
+        $("stageName").title = `${STATE_LABEL[S.realm as keyof typeof STATE_LABEL] ?? S.realm} · ${S.ref} · level ${S.level}`;
+        $("stageFill").style.width = `${Math.round(S.progress * 100)}%`;
+      }
+    }
+  }
+
   onWindow(ev: WindowEvent) {
+    if (this.viewer) return;   // a viewer draws what the decoding computer relays, not a local stream
     let y: YokeSample | null = null;
+    let ctl: { level: number; command: Command | null; held: boolean } | null = null;
     this.world.setOpenSea(!ev.calibrated);   // open sea during the baseline; the world rises when it ends
     if (!ev.calibrated) this.brainSeeded = false;
     else if (!this.brainSeeded) { this.brainSeeded = true; this.seedWorldFromBrain(ev); }
@@ -1513,46 +1619,8 @@ class App {
       if (y) this.director.yoked = { v: y.v, a: y.a };
       const st = y ? { level: y.lvl, command: y.cmd, held: false } : st0;   // yoked: the replayed control, shown as the participant's own
       this.world.setControl(st.command, st.level);
-      const hud = $("mindHud");
-      hud.hidden = !this.world.interactive;
-      if (this.world.interactive) {
-        const L = Math.max(-1.5, Math.min(1.5, st.level)) / 1.5;
-        $("mindPos").style.width = `${Math.max(0, L) * 50}%`;
-        $("mindNeg").style.width = `${Math.max(0, -L) * 50}%`;
-        $("mindLabel").textContent = st.held ? "Face activity · holding" : st.command === "focus" ? "Focus" : st.command === "relax" ? "Relax" : "Steady";
-        this.world.gameOn = !this.runner.running;   // no game prompts during a study protocol
-        const W = this.world, rocks = W.aiming, S = W.stageInfo, lan = W.lantern, helm = W.helm;
-        const R = W.realm, seaText = R.name ? `${R.title} · ${STATE_LABEL[R.name as keyof typeof STATE_LABEL] ?? R.name}` : R.title;
-        if ($("voySea").textContent !== seaText) $("voySea").textContent = seaText;
-        hud.classList.toggle("task", rocks || !!lan);
-        hud.classList.toggle("in-stage", !!S && !rocks);
-        const shore = W.shoreAction, dw = W.dwellProgress, cl = W.clearing;
-        $("mindHint").textContent = rocks ? "Rocks ahead · focus to steer clear"
-          : W.ashore ? (cl !== null ? `Calm is clearing the stormglass · ${Math.round(cl * 100)} %`
-            : W.stormglassNear ? "Stormglass · stay calm here to clear it"
-            : dw !== null ? `Hold still · your mind is leaving a mark · ${Math.round(dw * 100)} %`
-            : W.walking ? "Walking · relax to stop"
-            : shore === "board" ? "Focus to walk · into the shallows to board"
-            : "Focus to walk where you look · stand still to leave a mark")
-          : shore === "land" && !lan ? "Land close by · focus to go ashore"
-          : S?.phase === "gate" ? "The way is open"
-          : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave")
-          : lan?.step === "kindle" ? `${lan.name} · focus to light the lantern`
-          : lan?.step === "send" ? `Relax to send the flame to ${lan.name}`
-          : W.sailTrim === "full" ? "Full sail" : W.sailTrim === "short" ? "Sail shortened"
-          : helm ? "Focus when your course lights up · relax to slow"
-          : `Sailing${W.goalName ? ` to ${W.goalName}` : ""}`;
-        const hl = $("helm");
-        hl.hidden = !helm || !!S;
-        if (helm) hl.querySelectorAll<HTMLElement>("span").forEach(x => x.classList.toggle("on", x.dataset.o === helm));
-        $("stageName").hidden = $("stageMeter").hidden = !S || rocks;
-        $("breathDot").hidden = !S || S.phase !== "storm" || rocks;
-        if (S) {
-          $("stageName").textContent = S.title;
-          $("stageName").title = `${STATE_LABEL[S.realm as keyof typeof STATE_LABEL] ?? S.realm} · ${S.ref} · level ${S.level}`;
-          $("stageFill").style.width = `${Math.round(S.progress * 100)}%`;
-        }
-      }
+      ctl = st;
+      this.paintMindHud(st);
     }
     if (this.checkinAcc && ev.bandPower && !ev.reject) this.checkinAcc.add(ev.bandPower, ev.masked);
     const sc = $("stCalib");
@@ -1606,9 +1674,10 @@ class App {
       $("statesText").textContent = sts.length ? "You: " + sts.sort((a, b) => b[1] - a[1]).map(([k, p]) => `${STATE_LABEL[k as keyof typeof STATE_LABEL] ?? k} ${Math.round(p * 100)} %`).join(" · ") : "";
       const top = sts.length ? sts.reduce((a, b) => (b[1] > a[1] ? b : a)) : null;
       const shown = top && top[1] > 0.35 ? top[0] : null;
-      if (y) this.world.setBrainState(y.st, y.live, y.calm);
+      if (y) { this.world.setBrainState(y.st, y.live, y.calm); this.lastBrain = { st: y.st as StateName | null, live: y.live, calm: y.calm }; }
       else {
         this.world.setBrainState(shown, !!top, o.states?.calm ?? null);
+        this.lastBrain = { st: shown as StateName | null, live: !!top, calm: o.states?.calm ?? null };
         if (ev.calibrated && (this.director.mode === "mirror" || this.director.mode === "guide"))
           this.yoke.record({ v: o.v, a: o.a, cmd: this.mind.command, lvl: this.mind.level, st: shown, live: !!top, calm: o.states?.calm ?? null });
       }
@@ -1621,6 +1690,37 @@ class App {
       this.renderWhy(ev);
     }
     $("timeText").textContent = mmss(ev.t);
+    // headset viewers on the network draw the same world from this: the decoded affect, the control, the state
+    if (this.link.available) this.link.send({ type: "relay", calibrated: ev.calibrated, seed: this.world.spec.seed,
+      v: o?.v ?? 0, a: o?.a ?? 0, cmd: ctl?.command === "idle" ? null : ctl?.command ?? null, lvl: ctl?.level ?? 0, held: ctl?.held ?? false,
+      st: this.lastBrain.st, live: this.lastBrain.live, calm: this.lastBrain.calm });
+  }
+
+  /** Viewer mode: no local EEG; the world follows the relay. Says plainly when nothing arrives. */
+  startViewer(serverUp: boolean) {
+    document.body.classList.add("viewer");
+    if (!serverUp) {
+      this.world.showToast("Open this page from the Emotif server on the computer that reads the EEG", 0, "Headset viewer",
+        "python -m emotif.server --host 0.0.0.0 --https, then https://<that computer>:8000/?voyage&viewer");
+      return;
+    }
+    this.link.on("relay", m => this.onRelay(m as Record<string, unknown>));
+    setTimeout(() => { if (!this.relayAt) this.world.showToast("Waiting for the computer that reads the EEG", 6, "Headset viewer", "Start the headset there and open Emotif in its browser"); }, 5000);
+  }
+  onRelay(m: Record<string, unknown>) {
+    const num = (k: string, lo: number, hi: number, d: number) => { const v = Number(m[k]); return Number.isFinite(v) ? Math.max(lo, Math.min(hi, v)) : d; };
+    const cal = m.calibrated === true;
+    this.relayAt = performance.now();
+    this.world.setOpenSea(!cal);
+    const seed = Number(m.seed);
+    if (Number.isInteger(seed) && seed >= 0 && seed < 1e9 && seed !== this.world.spec.seed) this.world.setSpec({ ...this.world.spec, seed });   // same islands as the decoding computer
+    if (!cal) { this.relayVA = null; return; }
+    const cmd: Command | null = m.cmd === "focus" || m.cmd === "relax" ? m.cmd : null;
+    const st = { level: num("lvl", -3, 3, 0), command: cmd, held: m.held === true };
+    this.world.setControl(cmd ?? "idle", st.level);
+    this.world.setBrainState((STATES as readonly string[]).includes(m.st as string) ? (m.st as StateName) : null, m.live === true, m.calm === null || m.calm === undefined ? null : num("calm", 0, 1, 0));
+    this.relayVA = { v: num("v", -1, 1, 0), a: num("a", -1, 1, 0) };
+    this.paintMindHud(st);
   }
 
   paintCompare() {
@@ -2385,7 +2485,7 @@ class App {
     const frame = (t: number) => {
       const dt = Math.max(0, Math.min(0.25, (t - last) / 1000));   // the first rAF stamp can precede performance.now()
       last = t;
-      const decoded = this.engine.last ? { v: this.engine.last.v, a: this.engine.last.a } : null;
+      const decoded = this.viewer ? this.relayVA : this.engine.last ? { v: this.engine.last.v, a: this.engine.last.a } : null;
       const env = this.director.update(dt, decoded);
       if (this.ambience.running) this.ambience.update(dt, this.world.audioState);
       this.world.target = env;

@@ -20,3 +20,5 @@ facecheck/build/
 
 # feature caches: rebuilt by the research scripts
 *cache.npz
+# self-signed HTTPS certificate and private key made by `emotif.server --https`
+data/certs/

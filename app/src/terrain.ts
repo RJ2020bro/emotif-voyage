@@ -109,6 +109,8 @@ export type ChunkGeometry = {
   /** Index offset where the leaf cards begin: they are drawn last, with their own cut-out material, so the rest of
    * the chunk's shader has no discard and the GPU can reject hidden pixels before shading them. */
   cutout: number;
+  /** Solid features a walker can't pass through: x, z, radius (world units), three numbers each. */
+  solids: Float32Array;
 };
 export type RGB = [number, number, number];
 
@@ -146,6 +148,9 @@ const SAND: RGB = [0.89, 0.83, 0.62], ROCK: RGB = [0.5, 0.49, 0.47], DIRT: RGB =
 const TRUNK: RGB = [0.42, 0.29, 0.18], PALMWOOD: RGB = [0.62, 0.5, 0.33], STONE: RGB = [0.62, 0.61, 0.57];
 const WILT: RGB = [0.5, 0.42, 0.27];
 const STEM: RGB = [0.92, 0.88, 0.8], DARK: RGB = [0.16, 0.15, 0.15], LIGHT: RGB = [1, 0.84, 0.5], CACTUS: RGB = [0.3, 0.56, 0.3];
+/** Collision radius per feature kind at average size (0 = walk through). Trunks get a margin so the eye never
+ * ends up inside the bark. */
+const SOLID_R: Record<Feature, number> = { trees: 0.55, pines: 0.5, palms: 0.45, crystals: 0.6, ruins: 1.1, mushrooms: 0.35, flowers: 0, lanterns: 0.3, rocks: 0.8, cacti: 0.45 };
 const BASE_RATE: Record<Feature, number> = { trees: 0.32, pines: 0.32, palms: 0.18, crystals: 0.1, ruins: 0.04, mushrooms: 0.12, flowers: 0.5, lanterns: 0.05, rocks: 0.12, cacti: 0.1 };
 const HIGH_OK: Feature[] = ["rocks", "crystals", "pines"];
 
@@ -371,6 +376,8 @@ export class Terrain {
 type V3 = [number, number, number];
 class MB {
   p: number[] = []; n: number[] = []; c: number[] = []; e: number[] = []; i: number[] = []; u: number[] = [];
+  /** Collision circles of solid features (x, z, r). */
+  solids: number[] = [];
   private vert(x: number, y: number, z: number, nx: number, ny: number, nz: number, lin: RGB, kind: number, ground: number, u = 0, v = 0) {
     this.p.push(x, y, z); this.n.push(nx, ny, nz); this.c.push(lin[0], lin[1], lin[2]); this.e.push(kind, Math.max(0, y - ground)); this.u.push(u, v);
   }
@@ -460,6 +467,7 @@ class MB {
     return {
       position: Float32Array.from(this.p), normal: Float32Array.from(this.n), color: Float32Array.from(this.c), extra: Float32Array.from(this.e),
       uv: Float32Array.from(this.u), index: nv > 65535 ? Uint32Array.from(order) : Uint16Array.from(order), features, cutout: solid.length,
+      solids: Float32Array.from(this.solids),
     };
   }
 }
@@ -643,6 +651,8 @@ function placeFeatures(mb: MB, T: Terrain, cx: number, cz: number, mood: ChunkMo
       const e = 0.6, sl = Math.hypot(T.height(x + e, z) - T.height(x - e, z), T.height(x, z + e) - T.height(x, z - e)) / (2 * e);
       if (sl > 1.1 && kind !== "rocks" && kind !== "crystals") continue;
     }
+    const cr = SOLID_R[kind];   // what a walker bumps into: trunks, stones, ruins (not flowers, grass or lanterns)
+    if (cr) mb.solids.push(T.voxel ? x + 0.5 : x, T.voxel ? z + 0.5 : z, cr * (0.8 + 0.5 * size));
     if (T.voxel) voxelFeature(mb, kind, x, y, z, size, r2, C, s + gx * 31 + gz);
     else if (spec.style === "natural") naturalFeature(mb, kind, x, y, z, size, r2, C, s + gx * 31 + gz, lod);
     else smoothFeature(mb, kind, x, y, z, size, r2, C, spec.style === "dream", s + gx * 31 + gz);
