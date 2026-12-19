@@ -1,5 +1,13 @@
 # Datasets to add next
 
+**Added December 2026:** Fusion relaxation & concentration (Mendeley 8c26dn6c7w, 30 people, EPOC+) and EEGEmotions-27
+(GitHub, 88 people, EPOC X), with loaders `fusion_relax` and `eegemotions27`; results in `docs/RESULTS.md` §3k. Found
+through Emotiv's own catalogue (github.com/Emotiv/emotiv-eeg-datasets). Still to get, by hand, because their hosts
+(PhysioNet, figshare, Zenodo, Synapse, OpenNeuro, IEEE DataPort) can't be reached from the build machine: FACED, SAM 40,
+EEGMAT, DREAMER, STEW (48 people, EPOC, workload), DASPS (23, EPOC, anxiety), Low-Cost Emotion Benchmarking (Zenodo
+14787743, 20, EPOC+), OASIS EEG (Zenodo 7332684, 15, EPOC), and the Insight motor-imagery set (IEEE DataPort, 53 people).
+Download them on a normal computer and point the loaders at the folders.
+
 Every dataset below has a published description and a documented route to the data. None is in this repository yet:
 each needs a download (and some an account or a signed request) by the researcher, then a loader in
 `emotif/datasets.py` written and tested against the real files. Ranked by what each adds to the papers.

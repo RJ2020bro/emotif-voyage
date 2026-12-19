@@ -259,6 +259,44 @@ def state_loaders(d, rng):
           "naming, Insight subset, 3-head model (valence, arousal, stress)")
 
 
+def new_dataset_loaders(d, rng):
+    """Fusion relax/concentration (EDF sessions split into minutes) and EEGEmotions-27 (text files), laid out like
+    the originals."""
+    from emotif.edf import write_edf
+    fu = os.path.join(d, "fusion", "Emotiv 30s EDF")
+    for s in (1, 2):
+        os.makedirs(os.path.join(fu, f"S{s:03d}"))
+        for e in (1, 2, 3, 4):
+            x = rng.normal(0, 10, (14, 256 * 180))
+            x[:, 256 * 60:256 * 120] += 100.0 * e            # marks minute 2 so the split can be checked
+            write_edf(os.path.join(fu, f"S{s:03d}", f"S{s:03d}E{e:02d}.edf"), x, 256, datasets.EMOTIV_CHANNELS)
+    with open(os.path.join(fu, "S001", "notes.txt"), "w") as fh:
+        fh.write("not a recording")
+    fr = datasets.load_fusion_relax(os.path.join(d, "fusion"))
+    assert len(fr) == 24 and len({t.subject for t in fr}) == 2, len(fr)
+    by = {t.trial_id: t for t in fr}
+    c = by["fusion01_E03_concentrate"]
+    assert c.labels["focus"] == 1 and c.labels["day"] == 2 and c.labels["eyes_closed"] == -1 and c.group == "E03"
+    assert abs(c.x.mean() - 300.0) < 5 and abs(by["fusion01_E03_relax"].x.mean()) < 5, "minute 2 is the concentration minute"
+    r, e = by["fusion02_E01_relax"], by["fusion02_E01_eyes_closed"]
+    assert r.labels["focus"] == -1 and r.labels["day"] == 1 and np.isnan(e.labels["focus"]) and e.labels["eyes_closed"] == 1
+    assert r.x.shape == (14, 256 * 60) and r.fs == 256.0 and r.channels == datasets.EMOTIV_CHANNELS
+    ee = os.path.join(d, "ee27", "eeg_raw")
+    os.makedirs(ee)
+    for p in (1, 12):
+        for emo in (4, 9, 10, 18, 2):                         # 2 (adoration) has no quadrant
+            np.savetxt(os.path.join(ee, f"{p}_{emo}.0.txt"), rng.normal(4200, 10, (256 * 12, 14)), delimiter="\t", fmt="%.6f")
+    np.savetxt(os.path.join(ee, "1_17.0.txt"), rng.normal(4200, 10, (256 * 5, 14)), delimiter="\t", fmt="%.6f")   # too short
+    et = datasets.load_eegemotions27(os.path.join(d, "ee27"))
+    assert len(et) == 8 and {t.subject for t in et} == {"ee27_001", "ee27_012"}, [t.trial_id for t in et]
+    h = next(t for t in et if t.trial_id == "ee27_012_horror")
+    assert h.labels["valence"] == -1 and h.labels["arousal"] == 1 and h.labels["clip"] == 18 and h.group == "clip18"
+    assert h.x.shape == (14, 256 * 12) and h.channels == datasets.EMOTIV_CHANNELS
+    assert {datasets.EE27_VA[k] for k in datasets.EE27_GAMEEMO_TWINS} == set(datasets.GAMEEMO_VA.values())
+    assert len(datasets.load_eegemotions27(os.path.join(d, "ee27"), labelled_only=False)) == 10
+    print("new loaders OK: Fusion minutes and days, EEGEmotions-27 quadrants, clips and GAMEEMO twins")
+
+
 def personal_states_pipeline(d, rng):
     """Recorded calibration sessions -> research/personal_states.py: loader by state, per-person calibration,
     group statistics and the participant's ratings."""
@@ -532,6 +570,7 @@ def main():
                 best = max(s["bacc"] for mode in ("within", "loso") for s in cv.get(mode, {}).values())
                 assert best > cv["chance_bacc"] + 0.15, (name, target, cv)
         state_loaders(d, rng)
+        new_dataset_loaders(d, rng)
         personal_states_pipeline(d, rng)
         session_qa_check(d, rng)
         synthetic_insight_check(d, paths["session"])

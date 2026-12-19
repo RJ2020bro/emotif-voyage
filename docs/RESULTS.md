@@ -272,6 +272,26 @@ Exploratory, Dec 18 2026. The posterior-alpha control rule (`app/src/interact.ts
 
 At equal unintended-command rates the adaptive rule answers fewer deliberate attempts than a fixed bar (2.15/min: 0.347 vs 0.375 for fixed 0.9), so it was not adopted. The app keeps the fixed bar and offers "Steady control" (0.9), which cut unintended commands by 31 % at the cost of hits. The intent epochs are simulated; a real cued focus/relax session is needed to measure hit rate. This replay is simpler than 3f's (200 µV gate on Pz only, no ASR, baseline = first 60 s, so more windows are kept), which is why its absolute rates are higher than 3f's 1.3 per minute; compare rules only within this table.
 
+## 3k. More people, new days, new labs, new stimuli (`research/more_data.py` → `results/more_data/`)
+
+Exploratory, Dec 19 2026. Two new public sets: Fusion relaxation & concentration (30 people, Emotiv EPOC+, 4 three-minute sessions over 2 days: eyes-open rest, picture puzzle, eyes closed) and EEGEmotions-27 (88 people, Emotiv EPOC X, one clip per emotion; 13 emotions placed in valence/arousal quadrants by Russell's circumplex, four of them named like GAMEEMO's games). Scores are each person's AUC, averaged, with a bootstrap 95 % CI over people.
+
+![New-data tests](../results/more_data/fig_more_data.png)
+
+(a) The app's focus/relax rule replayed on Fusion's 117 usable sessions (posterior alpha from P7, P8, O1, O2). (b) Brain-only decoders (filled) and the eye and jaw indices alone (open). Fusion rows: region band power, face regressed out. EEGEmotions-27 rows: re-centred band covariance, face regressed out.
+
+**The focus command is not a concentration detector.** At the default bar (0.7) it fired 1.91 times per minute while people rested with eyes open and 1.97 per minute while they solved a puzzle; every threshold from 0.5 to 1.2 gives the same match. Posterior alpha barely moved during the puzzle (median −0.001 log units at O1/O2), while closing the eyes raised it (+0.27; higher in 89 of 120 sessions). In the game, "focus" is a skill the player learns with feedback, not a readout of effort.
+
+**Concentration vs rest can't be decoded here.** Across new people the brain-only decoder reached a person AUC of 0.518 [0.505, 0.530], below the eye and jaw indices alone (0.535). A personal model trained on day 1 and tested on day 2 reached 0.522 [0.506, 0.537]. P8 is flat in 111 of 120 sessions.
+
+**Emotion decoders don't transfer across labs.** Trained on all 28 GAMEEMO people and tested on the 88 EEGEmotions-27 people: valence 0.518 [0.493, 0.543], arousal 0.488 [0.463, 0.511] over the 13 emotions. For the four emotions named like GAMEEMO's games, the region decoders reached at most 0.542 (cleaned, valence), and the eye and jaw indices alone got 0.532. The one exception is the re-centred brain-only decoder on valence for those four emotions: 0.563 [0.521, 0.606], with its own face-only control going the other way (0.418). That is one result among 24 transfer scores, so treat it as a lead to replicate, not a finding.
+
+**Within EEGEmotions-27, arousal holds a little on new clips; valence doesn't.** Trained on one half of the emotions and tested on the other half, in new people, the re-centred brain-only decoder scored arousal 0.547 [0.523, 0.570] and valence 0.475 [0.455, 0.496], below chance. The eye and jaw indices alone matched both (0.553 and 0.452). On the same clips, arousal rose to 0.579, which shows how much a decoder takes from the stimulus. Region band-power decoders were weaker (0.524–0.555 on the same clips).
+
+**To the Insight:** arousal decoders on the four shared electrodes (AF3, AF4, T7, T8), trained on EEGEmotions-27, GAMEEMO or both, scored the Insight stress recordings at 0.43–0.54. Only 9 people kept both recordings after the 200 µV gate without ASR, so this is inconclusive.
+
+**What changes in the app:** nothing is retrained. No new decoder beat the shipped ones or the face-only control on new people, and EEGEmotions-27 has no licence, so it isn't used for shipped models. These are null results for Paper 1 (decoders learn the stimulus and the face) at 3× GAMEEMO's size, and a real-data check for the control (Paper 2).
+
 ## 4. Models (`train.py`, `research/benchmark.py` → `results/muse_mental/`)
 
 | Bird Muse, arousal, cleaned | Within-subject (held-out recording) | LOSO |

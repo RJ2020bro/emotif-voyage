@@ -498,8 +498,86 @@ def to_device(trials, device):
     return out
 
 
+FUSION_SEGMENTS = (("relax", -1), ("concentrate", 1), ("eyes_closed", None))   # minutes 1, 2, 3 of each session
+
+
+def load_fusion_relax(root):
+    """Fusion relaxation & concentration (Mendeley 8c26dn6c7w, CC BY 4.0). 30 people, Emotiv EPOC+ 14 ch, 256 Hz,
+    four 3-minute sessions each (E01-E02 one day, E03-E04 two to three days later). Each session: minute 1 relaxed
+    with eyes open on a black screen, minute 2 solving a picture puzzle, minute 3 eyes closed. Label "focus":
+    concentrate +1, eyes-open relax -1; the eyes-closed minute is kept with focus NaN and "eyes_closed" +1 so it
+    never enters a focus model (eyes closing raises alpha by itself). "day" is 1 for E01-E02, 2 for E03-E04."""
+    from .edf import read_edf
+    pat = re.compile(r"^S(\d{3})E(\d{2})\.edf$", re.I)
+    trials = []
+    for dirpath, _, files in os.walk(root):
+        for f in sorted(files):
+            m = pat.match(f)
+            if not m:
+                continue
+            d = read_edf(os.path.join(dirpath, f))
+            idx = [d["channels"].index(c) for c in EMOTIV_CHANNELS]
+            x, fs = d["x"][idx], float(d["fs"])
+            seg = int(round(60 * fs))
+            subj, sess = f"fusion{int(m.group(1)):02d}", int(m.group(2))
+            for k, (name, lab) in enumerate(FUSION_SEGMENTS):
+                piece = x[:, k * seg:(k + 1) * seg]
+                if piece.shape[1] < 10 * fs:
+                    continue
+                labels = {"focus": float("nan") if lab is None else lab, "eyes_closed": 1 if lab is None else -1,
+                          "day": 1 if sess <= 2 else 2, "session": sess}
+                trials.append(Trial(subj, f"{subj}_E{sess:02d}_{name}", piece, fs, list(EMOTIV_CHANNELS), labels,
+                                    dataset="fusion_relax", group=f"E{sess:02d}"))
+    if not trials:
+        raise FileNotFoundError(f"no SxxxEyy.edf files under {root}")
+    return trials
+
+
+# EEGEmotions-27 emotion ids (Cowen & Keltner 2017 categories) placed in valence/arousal quadrants by Russell's (1980)
+# circumplex. Only categories whose quadrant is unambiguous are labelled; the others load with NaN labels.
+EE27_EMOTIONS = {1: "admiration", 2: "adoration", 3: "aesthetic", 4: "amusement", 5: "anger", 6: "anxiety", 7: "awe",
+                 8: "awkwardness", 9: "boredom", 10: "calmness", 11: "confusion", 12: "craving", 13: "disgust",
+                 14: "empathic pain", 15: "entrancement", 16: "excitement", 17: "fear", 18: "horror", 19: "interest",
+                 20: "joy", 21: "nostalgia", 22: "relief", 23: "romance", 24: "sadness", 25: "satisfaction",
+                 26: "sexual desire", 27: "surprise"}
+EE27_VA = {4: (1, 1), 16: (1, 1), 20: (1, 1),                       # amusement, excitement, joy
+           10: (1, -1), 22: (1, -1), 25: (1, -1),                    # calmness, relief, satisfaction
+           5: (-1, 1), 6: (-1, 1), 13: (-1, 1), 17: (-1, 1), 18: (-1, 1),   # anger, anxiety, disgust, fear, horror
+           9: (-1, -1), 24: (-1, -1)}                                # boredom, sadness
+EE27_GAMEEMO_TWINS = {9: "boring", 10: "calm", 18: "horror", 4: "funny"}   # same quadrant words as GAMEEMO's games
+
+
+def load_eegemotions27(root, labelled_only=True):
+    """EEGEmotions-27 (Phuong et al. 2025, IEEE Access 13:176915; github.com/huytungst/EEGEmotions-27). 88 people,
+    Emotiv EPOC X 14 ch, 256 Hz, one ~48 s clip per emotion; only trials the viewer rated 4-5 for the target emotion
+    were released. Files {person}_{emotion}.0.txt, 14 whitespace-separated columns in EMOTIV_CHANNELS order.
+    Labels: valence/arousal from EE27_VA (NaN for unplaced emotions), "emotion" = the id, "clip" = the id (each
+    emotion is one video, so leave-clip-out = leave-emotion-out)."""
+    pat = re.compile(r"^(\d+)_(\d+)\.0\.txt$")
+    trials = []
+    for dirpath, _, files in os.walk(root):
+        for f in sorted(files):
+            m = pat.match(f)
+            if not m:
+                continue
+            emo = int(m.group(2))
+            if labelled_only and emo not in EE27_VA:
+                continue
+            x = np.loadtxt(os.path.join(dirpath, f), dtype=np.float64, ndmin=2)
+            if x.shape[1] != 14 or x.shape[0] < 256 * 10:
+                continue
+            v, a = EE27_VA.get(emo, (float("nan"), float("nan")))
+            subj = f"ee27_{int(m.group(1)):03d}"
+            trials.append(Trial(subj, f"{subj}_{EE27_EMOTIONS[emo].replace(' ', '_')}", x.T.copy(), 256.0,
+                                list(EMOTIV_CHANNELS), {"valence": v, "arousal": a, "emotion": emo, "clip": emo},
+                                dataset="eegemotions27", group=f"clip{emo:02d}"))
+    if not trials:
+        raise FileNotFoundError(f"no <person>_<emotion>.0.txt files under {root}")
+    return trials
+
+
 LOADERS = {"seed": load_seed, "deap": load_deap, "dreamer": load_dreamer, "gameemo": load_gameemo, "gameemo_raw": load_gameemo_raw,
            "muse_mental": load_muse_mental, "csv": load_csv_dir, "session": load_sessions,
            "synthetic": load_synthetic_sessions,
            "stress_insight": load_stress_insight, "depression_phq9": load_depression_phq9, "anxiety_gad7": load_anxiety_gad7,
-           "sleepiness": load_sleepiness}
+           "sleepiness": load_sleepiness, "fusion_relax": load_fusion_relax, "eegemotions27": load_eegemotions27}

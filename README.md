@@ -55,6 +55,7 @@ Or open `web/index.html` directly: the simulator, replay and the whole world run
 - **Headset or phone as a viewer:** run `python -m emotif.server --host 0.0.0.0 --https` on the computer that reads the EEG and open Emotif there with the headset connected. On a Quest, or a phone, open `https://<that computer>:8000/?voyage&viewer` and accept the self-signed certificate once (WebXR needs HTTPS). The viewer receives the decoded state, brain control and world seed every window; no EEG leaves the computer.
 - **Phone VR:** on a phone, *Phone VR* turns the view as you move the phone; tap again for a split screen to slide into a Cardboard-style viewer. On Android, Chrome's own *VR* button also works with Cardboard viewers.
 - **Steady control:** a start-screen option that raises the focus/relax bar from 0.7 to 0.9 z. On 32 Insight recordings it cut unintended commands from 3.2 to 2.2 per minute in a simplified replay, at the cost of answering fewer deliberate ones (`docs/RESULTS.md` §3j).
+- **More data (Dec 2026):** two new public Emotiv sets (118 people) tested in `research/more_data.py` (`docs/RESULTS.md` §3k). The focus command fired as often during rest as during a puzzle, and emotion decoders trained on GAMEEMO scored at chance on 88 new people watching other stimuli. The world is driven by the player's own trained alpha control and the shipped decoders, not by a claim to read emotions.
 - **Older laptops:** Lab → World → *Performance mode* (lower resolution, nearer horizon). The renderer also adapts its resolution to hold 50–60 fps.
 
 | Key | |

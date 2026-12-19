@@ -1,0 +1,590 @@
+{
+ "fusion_control": {
+  "sessions": 117,
+  "by_threshold": [
+   {
+    "threshold": 0.5,
+    "focus_per_min_relaxing": 2.6153846153846154,
+    "focus_per_min_concentrating": 2.572649572649573,
+    "sessions_with_focus_cmd_while_concentrating": 0.9145299145299145,
+    "relax_per_min_eyes_open": 3.3846153846153846,
+    "relax_per_min_eyes_closed": 2.623931623931624,
+    "sessions_with_relax_cmd_eyes_closed": 0.8461538461538461
+   },
+   {
+    "threshold": 0.7,
+    "focus_per_min_relaxing": 1.9145299145299146,
+    "focus_per_min_concentrating": 1.9658119658119657,
+    "sessions_with_focus_cmd_while_concentrating": 0.8547008547008547,
+    "relax_per_min_eyes_open": 2.52991452991453,
+    "relax_per_min_eyes_closed": 2.0854700854700856,
+    "sessions_with_relax_cmd_eyes_closed": 0.8290598290598291
+   },
+   {
+    "threshold": 0.9,
+    "focus_per_min_relaxing": 1.4700854700854702,
+    "focus_per_min_concentrating": 1.4615384615384615,
+    "sessions_with_focus_cmd_while_concentrating": 0.7606837606837606,
+    "relax_per_min_eyes_open": 1.606837606837607,
+    "relax_per_min_eyes_closed": 1.5213675213675213,
+    "sessions_with_relax_cmd_eyes_closed": 0.7264957264957265
+   },
+   {
+    "threshold": 1.2,
+    "focus_per_min_relaxing": 0.905982905982906,
+    "focus_per_min_concentrating": 0.9914529914529915,
+    "sessions_with_focus_cmd_while_concentrating": 0.5897435897435898,
+    "relax_per_min_eyes_open": 0.717948717948718,
+    "relax_per_min_eyes_closed": 1.0085470085470085,
+    "sessions_with_relax_cmd_eyes_closed": 0.5641025641025641
+   }
+  ]
+ },
+ "fusion_decoders": {
+  "new_people": {
+   "eeg_filtered": {
+    "person_auc": 0.5391166176747845,
+    "ci95": [
+     0.5146895473514876,
+     0.5649430662017569
+    ],
+    "p_vs_0_5": 0.004896764689206338,
+    "people": 30,
+    "bacc": 0.5279564643459133
+   },
+   "eeg_cleaned": {
+    "person_auc": 0.528585696129822,
+    "ci95": [
+     0.5159594609397214,
+     0.5398530363445847
+    ],
+    "p_vs_0_5": 7.469623212089372e-05,
+    "people": 30,
+    "bacc": 0.5199511769029725
+   },
+   "brain_live": {
+    "person_auc": 0.5183834047975883,
+    "ci95": [
+     0.5054911445653553,
+     0.5298020520585309
+    ],
+    "p_vs_0_5": 0.006964511066114854,
+    "people": 30,
+    "bacc": 0.5127212745091984
+   },
+   "face_only": {
+    "person_auc": 0.5350144000723736,
+    "ci95": [
+     0.5173409473607856,
+     0.5515480035019993
+    ],
+    "p_vs_0_5": 0.0005160917841207747,
+    "people": 30,
+    "bacc": 0.529018531121318
+   }
+  },
+  "day1_to_day2_same_person": {
+   "eeg_filtered": {
+    "person_auc": 0.5159686952956453,
+    "ci95": [
+     0.47201512277555935,
+     0.5583012982358688
+    ],
+    "p_vs_0_5": 0.49333109491972005,
+    "people": 30
+   },
+   "eeg_cleaned": {
+    "person_auc": 0.5260926171369277,
+    "ci95": [
+     0.48314638574612595,
+     0.568543010984092
+    ],
+    "p_vs_0_5": 0.24797588583783664,
+    "people": 30
+   },
+   "brain_live": {
+    "person_auc": 0.5216439673124703,
+    "ci95": [
+     0.5055795394008888,
+     0.5374870273311614
+    ],
+    "p_vs_0_5": 0.012791599978407538,
+    "people": 30
+   },
+   "face_only": {
+    "person_auc": 0.5195707748740942,
+    "ci95": [
+     0.48063191928375026,
+     0.5586057184254732
+    ],
+    "p_vs_0_5": 0.3534138693829769,
+    "people": 30
+   }
+  }
+ },
+ "region": {
+  "gameemo_to_ee27_4_twins/valence/eeg_cleaned": {
+   "person_auc": 0.5415126628922863,
+   "ci95": [
+    0.5200906527703004,
+    0.5637896404072662
+   ],
+   "p_vs_0_5": 0.0003944562669824304,
+   "people": 88
+  },
+  "gameemo_to_ee27_13_emotions/valence/eeg_cleaned": {
+   "person_auc": 0.4990919406541664,
+   "ci95": [
+    0.4885402641378803,
+    0.5100997776579816
+   ],
+   "p_vs_0_5": 0.8734709784345663,
+   "people": 88
+  },
+  "ee27_new_people_same_clips/valence/eeg_cleaned": {
+   "person_auc": 0.5383511440958153,
+   "ci95": [
+    0.5263122985092411,
+    0.5505726649325959
+   ],
+   "p_vs_0_5": 3.3605097864690484e-08,
+   "people": 88
+  },
+  "gameemo_to_ee27_4_twins/valence/brain_live": {
+   "person_auc": 0.5183941987818937,
+   "ci95": [
+    0.4939192169737753,
+    0.5440132130328511
+   ],
+   "p_vs_0_5": 0.16319084105089274,
+   "people": 88
+  },
+  "gameemo_to_ee27_13_emotions/valence/brain_live": {
+   "person_auc": 0.49853469556220803,
+   "ci95": [
+    0.48645019492905567,
+    0.5113488313342825
+   ],
+   "p_vs_0_5": 0.821163600018653,
+   "people": 88
+  },
+  "ee27_new_people_same_clips/valence/brain_live": {
+   "person_auc": 0.5241695064406522,
+   "ci95": [
+    0.5116297406699003,
+    0.5368465587183845
+   ],
+   "p_vs_0_5": 0.000410625729281324,
+   "people": 88
+  },
+  "gameemo_to_ee27_4_twins/valence/face_only": {
+   "person_auc": 0.5319256578296493,
+   "ci95": [
+    0.5045880322856564,
+    0.5587416675719746
+   ],
+   "p_vs_0_5": 0.024375055297056216,
+   "people": 88
+  },
+  "gameemo_to_ee27_13_emotions/valence/face_only": {
+   "person_auc": 0.4963863342802704,
+   "ci95": [
+    0.4831611483289918,
+    0.5092654759442321
+   ],
+   "p_vs_0_5": 0.5945162878088482,
+   "people": 88
+  },
+  "ee27_new_people_same_clips/valence/face_only": {
+   "person_auc": 0.5236288403609975,
+   "ci95": [
+    0.5101045384524041,
+    0.5365861180918483
+   ],
+   "p_vs_0_5": 0.0007762362762149861,
+   "people": 88
+  },
+  "gameemo_to_ee27_4_twins/arousal/eeg_cleaned": {
+   "person_auc": 0.519947672224871,
+   "ci95": [
+    0.4911599828643403,
+    0.5487668061631684
+   ],
+   "p_vs_0_5": 0.17001088145372623,
+   "people": 88
+  },
+  "gameemo_to_ee27_13_emotions/arousal/eeg_cleaned": {
+   "person_auc": 0.4782296481653855,
+   "ci95": [
+    0.46249209397922153,
+    0.49325234419499625
+   ],
+   "p_vs_0_5": 0.006357205148199914,
+   "people": 88
+  },
+  "ee27_new_people_same_clips/arousal/eeg_cleaned": {
+   "person_auc": 0.554631733376745,
+   "ci95": [
+    0.5359387085811554,
+    0.5728214710813269
+   ],
+   "p_vs_0_5": 7.558151644841442e-08,
+   "people": 88
+  },
+  "gameemo_to_ee27_4_twins/arousal/brain_live": {
+   "person_auc": 0.5235402361071235,
+   "ci95": [
+    0.5033026202279822,
+    0.5443838060025649
+   ],
+   "p_vs_0_5": 0.026126673920843585,
+   "people": 88
+  },
+  "gameemo_to_ee27_13_emotions/arousal/brain_live": {
+   "person_auc": 0.4943168588613315,
+   "ci95": [
+    0.4812017131859004,
+    0.5073729173742499
+   ],
+   "p_vs_0_5": 0.40653562932519743,
+   "people": 88
+  },
+  "ee27_new_people_same_clips/arousal/brain_live": {
+   "person_auc": 0.5279768802961108,
+   "ci95": [
+    0.510710486835468,
+    0.5451589148563604
+   ],
+   "p_vs_0_5": 0.002379996169882655,
+   "people": 88
+  },
+  "gameemo_to_ee27_4_twins/arousal/face_only": {
+   "person_auc": 0.4950312601344973,
+   "ci95": [
+    0.46807849727829576,
+    0.523203074056337
+   ],
+   "p_vs_0_5": 0.7222554718378058,
+   "people": 88
+  },
+  "gameemo_to_ee27_13_emotions/arousal/face_only": {
+   "person_auc": 0.4747162539180112,
+   "ci95": [
+    0.4571670730782048,
+    0.49191608827188976
+   ],
+   "p_vs_0_5": 0.005236864936857639,
+   "people": 88
+  },
+  "ee27_new_people_same_clips/arousal/face_only": {
+   "person_auc": 0.5562125382746279,
+   "ci95": [
+    0.5363357935109849,
+    0.5765804437714661
+   ],
+   "p_vs_0_5": 4.094629769489821e-07,
+   "people": 88
+  }
+ },
+ "recentred": {
+  "gameemo_to_ee27_4_twins/valence/recentred": {
+   "person_auc": 0.518438683466591,
+   "ci95": [
+    0.47991320356917555,
+    0.557628725892777
+   ],
+   "p_vs_0_5": 0.36477603056237073,
+   "people": 84
+  },
+  "gameemo_to_ee27_13_emotions/valence/recentred": {
+   "person_auc": 0.5134723291142476,
+   "ci95": [
+    0.49022655014471994,
+    0.5358217143925903
+   ],
+   "p_vs_0_5": 0.25208666557473897,
+   "people": 86
+  },
+  "ee27_new_people_same_clips/valence/recentred": {
+   "person_auc": 0.5919205871139515,
+   "ci95": [
+    0.5692174076186112,
+    0.6134258088029331
+   ],
+   "p_vs_0_5": 1.1032135633925452e-11,
+   "people": 86
+  },
+  "ee27_new_people_new_clips/valence/recentred": {
+   "person_auc": 0.4763982827114104,
+   "ci95": [
+    0.4569589034852572,
+    0.4974031203600745
+   ],
+   "p_vs_0_5": 0.027418052466892023,
+   "people": 86
+  },
+  "gameemo_to_ee27_4_twins/valence/recentred_brain_only": {
+   "person_auc": 0.5631930070663591,
+   "ci95": [
+    0.5210674972191471,
+    0.6057344230253168
+   ],
+   "p_vs_0_5": 0.003995139368438004,
+   "people": 84
+  },
+  "gameemo_to_ee27_13_emotions/valence/recentred_brain_only": {
+   "person_auc": 0.5183413538119968,
+   "ci95": [
+    0.49323442471645074,
+    0.5426253874106265
+   ],
+   "p_vs_0_5": 0.15888388599425635,
+   "people": 86
+  },
+  "ee27_new_people_same_clips/valence/recentred_brain_only": {
+   "person_auc": 0.589771977651758,
+   "ci95": [
+    0.5664708529638116,
+    0.6121289373651949
+   ],
+   "p_vs_0_5": 2.8859269945289398e-11,
+   "people": 86
+  },
+  "ee27_new_people_new_clips/valence/recentred_brain_only": {
+   "person_auc": 0.4747733537968348,
+   "ci95": [
+    0.4549059832592683,
+    0.49587482067662225
+   ],
+   "p_vs_0_5": 0.020961939313066568,
+   "people": 86
+  },
+  "gameemo_to_ee27_4_twins/valence/face_only": {
+   "person_auc": 0.41817654534240034,
+   "ci95": [
+    0.3750711240233575,
+    0.4621643766078262
+   ],
+   "p_vs_0_5": 0.0005781893716876316,
+   "people": 84
+  },
+  "gameemo_to_ee27_13_emotions/valence/face_only": {
+   "person_auc": 0.4826030877401723,
+   "ci95": [
+    0.4581179649211321,
+    0.5074180021136389
+   ],
+   "p_vs_0_5": 0.1657047968273624,
+   "people": 86
+  },
+  "ee27_new_people_same_clips/valence/face_only": {
+   "person_auc": 0.5761912050122312,
+   "ci95": [
+    0.5535769511117464,
+    0.5996815628653533
+   ],
+   "p_vs_0_5": 7.871774781662736e-09,
+   "people": 86
+  },
+  "ee27_new_people_new_clips/valence/face_only": {
+   "person_auc": 0.45241141272821833,
+   "ci95": [
+    0.4318796554607295,
+    0.47366416323302984
+   ],
+   "p_vs_0_5": 3.246324592805337e-05,
+   "people": 86
+  },
+  "gameemo_to_ee27_4_twins/arousal/recentred": {
+   "person_auc": 0.5364530569476039,
+   "ci95": [
+    0.49754013856177437,
+    0.5764897023713459
+   ],
+   "p_vs_0_5": 0.08503329907242989,
+   "people": 81
+  },
+  "gameemo_to_ee27_13_emotions/arousal/recentred": {
+   "person_auc": 0.5141906424135324,
+   "ci95": [
+    0.49227537183501385,
+    0.5360490422066267
+   ],
+   "p_vs_0_5": 0.2084284761916829,
+   "people": 86
+  },
+  "ee27_new_people_same_clips/arousal/recentred": {
+   "person_auc": 0.6076732676183885,
+   "ci95": [
+    0.5822664206892292,
+    0.6334389781011848
+   ],
+   "p_vs_0_5": 5.765881456632697e-12,
+   "people": 86
+  },
+  "ee27_new_people_new_clips/arousal/recentred": {
+   "person_auc": 0.5648867934157032,
+   "ci95": [
+    0.5382299187844729,
+    0.5901095327231803
+   ],
+   "p_vs_0_5": 4.501489015598657e-06,
+   "people": 86
+  },
+  "gameemo_to_ee27_4_twins/arousal/recentred_brain_only": {
+   "person_auc": 0.5049999464253997,
+   "ci95": [
+    0.468649252447792,
+    0.54387371178256
+   ],
+   "p_vs_0_5": 0.7992380336952084,
+   "people": 81
+  },
+  "gameemo_to_ee27_13_emotions/arousal/recentred_brain_only": {
+   "person_auc": 0.4879145360415463,
+   "ci95": [
+    0.46340147941057436,
+    0.5113320315070145
+   ],
+   "p_vs_0_5": 0.3201062457136649,
+   "people": 86
+  },
+  "ee27_new_people_same_clips/arousal/recentred_brain_only": {
+   "person_auc": 0.5787655386967085,
+   "ci95": [
+    0.5539924047402408,
+    0.6041491981702863
+   ],
+   "p_vs_0_5": 3.1505457294126804e-08,
+   "people": 86
+  },
+  "ee27_new_people_new_clips/arousal/recentred_brain_only": {
+   "person_auc": 0.5472677980671532,
+   "ci95": [
+    0.523356043669121,
+    0.5700407348724414
+   ],
+   "p_vs_0_5": 0.00020253817220949576,
+   "people": 86
+  },
+  "gameemo_to_ee27_4_twins/arousal/face_only": {
+   "person_auc": 0.4938337410798179,
+   "ci95": [
+    0.44970537517607717,
+    0.5374315449359633
+   ],
+   "p_vs_0_5": 0.7836376695577638,
+   "people": 81
+  },
+  "gameemo_to_ee27_13_emotions/arousal/face_only": {
+   "person_auc": 0.504387046603306,
+   "ci95": [
+    0.47243732709489417,
+    0.5361913654193823
+   ],
+   "p_vs_0_5": 0.7875185060224347,
+   "people": 86
+  },
+  "ee27_new_people_same_clips/arousal/face_only": {
+   "person_auc": 0.5750192776198944,
+   "ci95": [
+    0.5466894041266998,
+    0.6023660094087334
+   ],
+   "p_vs_0_5": 7.484891664885831e-07,
+   "people": 86
+  },
+  "ee27_new_people_new_clips/arousal/face_only": {
+   "person_auc": 0.5533303801275046,
+   "ci95": [
+    0.5238172892907481,
+    0.5823288684337061
+   ],
+   "p_vs_0_5": 0.0004976325406886973,
+   "people": 86
+  }
+ },
+ "arousal_to_insight_stress": {
+  "ee27/recentred": {
+   "person_auc": 0.4305434574746286,
+   "ci95": [
+    0.2493722209805163,
+    0.6332577464892317
+   ],
+   "p_vs_0_5": 0.5300075728864088,
+   "people": 9
+  },
+  "ee27/recentred_brain_only": {
+   "person_auc": 0.4865573421791543,
+   "ci95": [
+    0.3126602069233938,
+    0.6757971645243117
+   ],
+   "p_vs_0_5": 0.8957013480695899,
+   "people": 9
+  },
+  "ee27/face_only": {
+   "person_auc": 0.364118400382287,
+   "ci95": [
+    0.1953292968338251,
+    0.558360484538045
+   ],
+   "p_vs_0_5": 0.20886060561994702,
+   "people": 9
+  },
+  "gameemo/recentred": {
+   "person_auc": 0.4474224327397759,
+   "ci95": [
+    0.307210153687369,
+    0.6089179733655123
+   ],
+   "p_vs_0_5": 0.5420312641980981,
+   "people": 9
+  },
+  "gameemo/recentred_brain_only": {
+   "person_auc": 0.5430950867907582,
+   "ci95": [
+    0.41781457676996553,
+    0.6713784383644283
+   ],
+   "p_vs_0_5": 0.539242743753918,
+   "people": 9
+  },
+  "gameemo/face_only": {
+   "person_auc": 0.37629125827188525,
+   "ci95": [
+    0.19470139091639094,
+    0.5697822870262381
+   ],
+   "p_vs_0_5": 0.2615055775816757,
+   "people": 9
+  },
+  "both/recentred": {
+   "person_auc": 0.42864387297640133,
+   "ci95": [
+    0.28414444074786643,
+    0.6069471500247602
+   ],
+   "p_vs_0_5": 0.4457885627398776,
+   "people": 9
+  },
+  "both/recentred_brain_only": {
+   "person_auc": 0.44291579180480584,
+   "ci95": [
+    0.282689136968069,
+    0.6334769358675723
+   ],
+   "p_vs_0_5": 0.5579156757450013,
+   "people": 9
+  },
+  "both/face_only": {
+   "person_auc": 0.3743134789867237,
+   "ci95": [
+    0.22794613809294206,
+    0.5473467010482725
+   ],
+   "p_vs_0_5": 0.18961459510566356,
+   "people": 9
+  }
+ }
+}
