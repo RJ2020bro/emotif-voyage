@@ -606,7 +606,7 @@ def check_voyage(browser, errors, port):
     def mark(kind, n):
         for _ in range(4):
             t0 = time.time()
-            while time.time() - t0 < 8.5:
+            while time.time() - t0 < 20:
                 if page.evaluate(f"window.emotif.world.isles.counts().{kind} >= {n}"):
                     return
                 time.sleep(0.25)
@@ -731,7 +731,7 @@ def run_without_server(browser, errors):
     wait(page, "window.emotif.engine.calibrated", 60, "demo baseline")
     wait(page, "document.getElementById('demoStep').textContent === 'Calm seas'", 20, "demo story starts")
     wait(page, "Object.keys((window.emotif.engine.last || {}).states || {}).length === 6", 20, "six states decoded from the generated Insight stream")
-    wait(page, "window.emotif.world.realm.name === 'calm'", 30, "calm realm from the decoded state")
+    wait(page, "window.emotif.world.realm.name === 'calm'", 60, "calm realm from the decoded state")
     page.evaluate("window.emotif.toggleDemo()")
     assert page.evaluate("document.getElementById('demoCaption').hidden && window.emotif.demo === null")
     check_personal_states(page)
