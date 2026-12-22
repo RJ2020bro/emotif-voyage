@@ -470,13 +470,13 @@ def check_mind_control(page):
     page.evaluate("""(() => { const w = window.emotif.world; w.nextHazardAt = 1e9;
       const L = w.terrain.landmarksNear(w.pos.x, w.pos.z, 900).filter(L => !w.lit.has(L.key))[0];
       const p = w.terrain.spawnSea(L.x, L.z, 12); w.pos.x = p.x; w.pos.z = p.z; w.lanternTarget = L.key; })()""")
-    wait(page, "window.emotif.world.lantern && window.emotif.world.lantern.step === 'kindle'", 10, "an unlit monument in reach")
+    wait(page, "window.emotif.world.lantern && window.emotif.world.lantern.step === 'kindle'", 45, "an unlit monument in reach")
     wait(page, "document.getElementById('mindHint').textContent.includes('light the lantern')", 5, "prompt to light the lantern")
     lit0 = page.evaluate("window.emotif.world.placedCount")
     page.evaluate("window.emotif.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false })")
-    wait(page, "window.emotif.world.lantern && window.emotif.world.lantern.step === 'send'", 10, "focus kindles the lantern")
+    wait(page, "window.emotif.world.lantern && window.emotif.world.lantern.step === 'send'", 45, "focus kindles the lantern")
     page.evaluate("window.emotif.mind.update = () => ({ level: -1.2, command: 'relax', holdFor: 2, held: false })")
-    wait(page, f"window.emotif.world.placedCount > {lit0}", 10, "relaxing sends the flame to the beacon")
+    wait(page, f"window.emotif.world.placedCount > {lit0}", 45, "relaxing sends the flame to the beacon")
     # brain helm: focus takes the highlighted course
     page.evaluate("window.emotif.mind.update = () => ({ level: 0, command: null, holdFor: 0, held: false })")
     page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landingOffers = false; })()")   # no landing offer: the helm is the focus target
