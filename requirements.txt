@@ -8,3 +8,5 @@ pyserial>=3.5
 matplotlib>=3.7
 # tests only
 playwright>=1.40
+openpyxl>=3.1
+mne>=1.6
