@@ -1,13 +1,13 @@
 name: CI
 on:
   push:
-    branches: [main]
+    branches: [main, 'ci/**']
   pull_request:
   workflow_dispatch:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -25,5 +25,7 @@ jobs:
           sed -n '/^python3 tests\/test_parity.py/,/^node tests\/test_replay.mjs/p' run_tests.sh > /tmp/unit.sh
           bash -euo pipefail /tmp/unit.sh
       - name: Browser end-to-end (real-time game timing; up to 3 attempts on slow runners)
+        env:
+          EMOTIF_TIME_SCALE: "3"
         run: |
           for i in 1 2 3; do python3 tests/test_browser.py && exit 0; echo "attempt $i failed"; done; exit 1

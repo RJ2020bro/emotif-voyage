@@ -34,7 +34,13 @@ def free_port():
     return p
 
 
+# Slow machines (CI runners render WebGL in software, so the game runs at a few frames per second) set
+# EMOTIF_TIME_SCALE to stretch every gameplay wait; the checks themselves are unchanged.
+TIME_SCALE = float(os.environ.get("EMOTIF_TIME_SCALE", "1"))
+
+
 def wait(page, expr, timeout=30, what=""):
+    timeout *= TIME_SCALE
     t0 = time.time()
     while time.time() - t0 < timeout:
         if page.evaluate(expr):
@@ -606,7 +612,7 @@ def check_voyage(browser, errors, port):
     def mark(kind, n):
         for _ in range(4):
             t0 = time.time()
-            while time.time() - t0 < 20:
+            while time.time() - t0 < 20 * TIME_SCALE:
                 if page.evaluate(f"window.emotif.world.isles.counts().{kind} >= {n}"):
                     return
                 time.sleep(0.25)
