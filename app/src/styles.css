@@ -625,3 +625,4 @@ body.voyage .voy-start { overflow-y: auto; -webkit-overflow-scrolling: touch;
   .top-actions .icon-btn { width: 36px; height: 36px; }
 }
 .voy-sibling a { color: #ffd58a; text-underline-offset: 3px; }
+.voy-foot a { color: inherit; text-underline-offset: 3px; }

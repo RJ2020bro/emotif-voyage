@@ -105,3 +105,7 @@ The figures and textures embedded in `web/index.html` are now stored as WebP: fi
 | Start button visible | 5.16 to 5.36 s | 3.78 to 3.95 s |
 
 Frame rate is unchanged (the renderer is GPU-bound and already scales its resolution to hold frame time).
+
+## Privacy
+
+EEG is decoded in the browser and never uploaded. The full policy is in [`web/privacy.html`](web/privacy.html), published next to the app. Emotif Voyage is a relaxation game and research tool; it does not diagnose or treat any condition.
