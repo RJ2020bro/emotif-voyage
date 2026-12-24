@@ -586,3 +586,42 @@ body.phone-stereo .stage::after { display: none !important; }
 /* the sea's name opens its story */
 button.voy-sea { pointer-events: auto; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-shadow: inherit; }
 button.voy-sea:hover, button.voy-sea:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+
+/* start screen, Dec 24: lighter scrim so the sea shows, safe areas, no key hints on touch, brand hidden behind it */
+body.voyage .stage:has(.voy-start:not([hidden])) .voy-brand,
+body.voyage .stage:has(.voy-start:not([hidden]))::before { visibility: hidden; }
+body.voyage .voy-start { overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: linear-gradient(90deg, rgba(5, 8, 12, .72) 0%, rgba(5, 8, 12, .42) 40%, rgba(5, 8, 12, 0) 70%); }
+.voy-start-inner { padding-top: max(28px, env(safe-area-inset-top)); padding-bottom: max(28px, env(safe-area-inset-bottom)); }
+.voy-title { text-wrap: balance; }
+.voy-btn.ghost { border-color: transparent; padding-left: 6px; padding-right: 6px; text-decoration: underline; text-underline-offset: 4px;
+  text-decoration-color: rgba(244, 241, 234, .4); }
+.voy-btn.ghost:hover { background: none; text-decoration-color: #ffd58a; }
+@media (hover: none), (pointer: coarse) { .voy-keys .keys-only { display: none; } }
+.voy-title, .voy-lede, .voy-keys, .voy-foot, .voy-home { text-shadow: 0 1px 14px rgba(0, 0, 0, .45); }
+@media (max-width: 700px) {
+  body.voyage .voy-start { align-items: end;
+    background: linear-gradient(0deg, rgba(5, 8, 12, .88) 0%, rgba(5, 8, 12, .7) 34%, rgba(5, 8, 12, .15) 62%, rgba(5, 8, 12, 0) 100%); }
+  .voy-start-inner { gap: 14px; padding: 0 22px max(30px, calc(env(safe-area-inset-bottom) + 18px)); }
+  .voy-kicker { font-size: 10.5px; }
+  .voy-title { font-size: clamp(30px, 9vw, 40px); line-height: 1.05; }
+  .voy-lede { font-size: 15.5px; line-height: 1.5; }
+  .voy-actions { gap: 8px; }
+  .voy-actions .voy-btn:not(.ghost) { flex: 1 1 100%; text-align: center; padding: 14px 20px; font-size: 15.5px; }
+  .voy-actions .voy-btn.ghost { margin: 0 auto; font-size: 14px; }
+  .voy-keys { font-size: 12px; gap: 6px 14px; }
+  .voy-home { font-size: 12.5px; margin-top: 2px; }
+  .voy-foot { font-size: 11.5px; margin-top: 2px; }
+}
+/* phone top bar, Dec 24: one tidy row, safe area on top, status as small dots */
+@media (max-width: 700px) {
+  .topbar { align-items: center; padding-top: max(8px, env(safe-area-inset-top, 0px)); padding-bottom: 8px; gap: 8px; }
+  .status { flex-wrap: nowrap; min-width: 0; overflow: hidden; gap: 6px; }
+  .pill { font-size: 12px; padding: 4px 9px 4px 8px; white-space: nowrap; max-width: 44vw; overflow: hidden; text-overflow: ellipsis; }
+  #stCalib { display: none; }
+  #welcomeBtn { display: none; }
+  .top-actions { flex: none; gap: 6px; }
+  .top-actions .btn.small { padding: 7px 14px; font-size: 13.5px; }
+  .top-actions .icon-btn { width: 36px; height: 36px; }
+}
+.voy-sibling a { color: #ffd58a; text-underline-offset: 3px; }
