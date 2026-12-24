@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use Emotif Voyage, please cite it as below."
+title: "Emotif Voyage: a 360-degree neurofeedback sea driven by consumer EEG"
+authors:
+  - family-names: Jian
+    given-names: Ryan
+type: software
+version: 1.1.0
+date-released: 2026-12-24
+license: MIT
+repository-code: "https://github.com/RJ2020bro/emotif-voyage"
+keywords: [EEG, neurofeedback, virtual reality, emotion regulation, WebXR]

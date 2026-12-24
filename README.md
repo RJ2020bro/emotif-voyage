@@ -1,5 +1,7 @@
 # Emotif Voyage
 
+[![CI](https://github.com/RJ2020bro/emotif-voyage/actions/workflows/ci.yml/badge.svg)](https://github.com/RJ2020bro/emotif-voyage/actions/workflows/ci.yml) ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+
 The player stands on the deck of a ship. The sea around them is built from their brain state, two seconds at a time.
 
 Emotif Voyage reads EEG from a consumer headset (Emotiv Insight by default), decodes emotional state with facial muscle removed, and turns it into a procedural, mythic sea viewed in 360°, on screen or in a VR headset. Seas of stress, anxiety, anger or low mood are *stages*: the only way out is to calm down. Focus and relaxation steer the ship and light lanterns. Every cleared stage is logged, so the session becomes a measured record of how fast the player regulates.
