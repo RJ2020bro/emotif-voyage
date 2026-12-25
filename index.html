@@ -583,6 +583,11 @@ body.voyage .voy-start[hidden] { display: none; }
   body.voyage .stage-tools .btn[hidden] { display: none; }
   body.voyage .world-map { top: calc(86px + env(safe-area-inset-top, 0px)) !important; right: 12px !important; width: 76px !important; height: 76px !important; }
   body.voyage .base-card { left: 12px; right: 12px; width: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  /* phones: the discovery card sits under the chart instead of over the title, and the focus bar spans the width with its hint on its own line */
+  .world-toast { top: calc(172px + env(safe-area-inset-top, 0px)) !important; max-width: calc(100% - 24px) !important; width: max-content; }
+  .mind-hud.task { left: 12px; right: 12px; transform: none; max-width: none; flex-wrap: wrap; justify-content: center; row-gap: 6px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+  .mind-hud.task .mind-bar { flex: 1 1 140px; width: auto; }
+  .mind-hud.task .mind-hint { flex: 1 1 100%; text-align: center; font-size: 15px; }
 }
 
 /* landmark card: tap a monument to read what it is and where that comes from */
