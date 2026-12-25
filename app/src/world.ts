@@ -279,6 +279,11 @@ void main() {
       d += dir * cos(dot(dir, p) * k + t * (1.2 + 0.35 * fi)) * k * amp;
     }
     d += (vec2(vn(p * 1.7 + t * 0.6), vn(p * 1.7 - t * 0.5 + 9.0)) - 0.5) * 0.35;
+    float near = 1.0 - smoothstep(8.0, 70.0, dist);   // fine ripples close to the ship, so the near sea is crisp, not smeared
+    if (near > 0.0) {
+      d += (vec2(vn(p * 4.3 + t * 1.1), vn(p * 4.3 - t * 0.9 + 3.0)) - 0.5) * 0.24 * near;
+      d += (vec2(vn(p * 9.7 - t * 1.6), vn(p * 9.7 + t * 1.3 + 5.0)) - 0.5) * 0.12 * near;
+    }
     d *= 1.0 - 0.85 * smoothstep(40.0, 320.0, dist);   // calm the far sea: small ripples there only shimmer (aliasing)
     vec3 n = normalize(vec3(-d.x * uWave, 1.0, -d.y * uWave));
     vec3 v = normalize(cameraPosition - vWorld);
@@ -775,13 +780,16 @@ export class World {
 
   init(): boolean {
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 1.5, powerPreference: "high-performance" });
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     } catch {
       return false;
     }
     // with multisampling (4 samples a pixel) native resolution is already smooth; supersampling on top of it cost
     // ~1.6x the pixels for little gain. Without multisampling (high-DPI screens) allow a little more.
-    this.baseMaxPR = this.renderer.getContext().getContextAttributes()?.antialias ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+    // High-DPI phones now multisample too (rope, mast and horizon edges were visibly stair-stepped without it), and get
+    // up to 1.5x render scale so the water is not soft; adapt() still drops the scale if frames slow down.
+    const dpr = window.devicePixelRatio || 1, msaa = !!this.renderer.getContext().getContextAttributes()?.antialias;
+    this.baseMaxPR = msaa ? (dpr >= 2 ? 1.5 : 1) : Math.min(dpr, 1.25);
     this.maxPR = this.perf ? Math.min(this.baseMaxPR, 0.75) : this.baseMaxPR;
     this.pr = Math.min(this.maxPR, 1);         // start modest; adapt() raises it when frames are fast
     this.renderer.setPixelRatio(this.pr);

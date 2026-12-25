@@ -545,7 +545,18 @@ body.voyage .voy-start[hidden] { display: none; }
 @media (max-width: 700px) {
   body.voyage .voy-start { background: linear-gradient(0deg, rgba(5, 8, 12, .9) 30%, rgba(5, 8, 12, .4) 100%); align-items: end; }
   .voy-start-inner { padding: 0 22px 40px; }
-  body.voyage .stage-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
+  /* phones: the controls are one quiet row under the title, scrolling sideways if needed, so nothing covers the chart */
+  body.voyage .voy-brand { left: 14px; top: calc(10px + env(safe-area-inset-top, 0px)); gap: 10px; }
+  body.voyage .voy-mark { font-size: 16px; }
+  body.voyage .voy-sea { font-size: 12px; }
+  body.voyage .stage-tools { flex-direction: row; flex-wrap: nowrap; align-items: center; left: 10px; right: 10px; max-width: none;
+    top: calc(42px + env(safe-area-inset-top, 0px)); gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    padding: 2px 4px; mask-image: linear-gradient(90deg, #000 88%, transparent); -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); }
+  body.voyage .stage-tools::-webkit-scrollbar { display: none; }
+  body.voyage .stage-tools .btn { flex: none; padding: 7px 12px; font-size: 12.5px; min-height: 34px; }
+  body.voyage .stage-tools .btn[hidden] { display: none; }
+  body.voyage .world-map { top: calc(86px + env(safe-area-inset-top, 0px)) !important; right: 12px !important; width: 76px !important; height: 76px !important; }
+  body.voyage .base-card { left: 12px; right: 12px; width: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
 }
 
 /* landmark card: tap a monument to read what it is and where that comes from */
@@ -626,3 +637,17 @@ body.voyage .voy-start { overflow-y: auto; -webkit-overflow-scrolling: touch;
 }
 .voy-sibling a { color: #ffd58a; text-underline-offset: 3px; }
 .voy-foot a { color: inherit; text-underline-offset: 3px; }
+
+/* Voyage is the immersive version: on phones the sea gets the whole screen and the controls fold into one small button */
+.voy-menu { display: none; }
+@media (max-width: 700px) {
+  body.voyage .voy-menu { display: grid; place-items: center; position: absolute; z-index: 4; right: 12px; top: calc(6px + env(safe-area-inset-top, 0px));
+    width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(8, 11, 15, .42); color: #f4f1ea;
+    font: 400 22px/1 var(--font-sans); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); cursor: pointer; }
+  body.voyage .voy-menu:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
+  body.voyage.tools-open .voy-menu { background: rgba(255, 213, 138, .92); color: #17130b; }
+  body.voyage:not(.tools-open) .stage-tools { display: none; }
+  body.voyage .stage:has(.voy-start:not([hidden])) .voy-menu, body.phone-stereo .voy-menu { visibility: hidden; }
+  body.voyage .world-map { top: calc(54px + env(safe-area-inset-top, 0px)) !important; }
+  body.voyage.tools-open .world-map { top: calc(92px + env(safe-area-inset-top, 0px)) !important; }
+}

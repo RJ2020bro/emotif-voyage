@@ -29,6 +29,14 @@ import artifactModel from "../../models/artifact_detector.json";
 
 // ------------------------------------------------------------------ helpers
 type Attrs = Record<string, string | number | boolean | ((e: Event) => void) | undefined>;
+/** Where an electrode sits, in words a player understands (10-20 names → head position). */
+function sensorPlace(ch: string): string {
+  const m: Record<string, string> = { AF3: "Left forehead", AF4: "Right forehead", F3: "Left forehead", F4: "Right forehead", Fp1: "Left brow", Fp2: "Right brow",
+    T7: "Left temple", T8: "Right temple", TP9: "Behind left ear", TP10: "Behind right ear", Pz: "Back of head", Oz: "Back of head", O1: "Back left", O2: "Back right",
+    C3: "Left top", C4: "Right top", Cz: "Top of head", Fz: "Front top" };
+  return m[ch] ?? ch;
+}
+
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...kids: (Node | string | null | undefined | false)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -681,13 +689,16 @@ class App {
               h("span", { "data-o": "port" }, "◀ Port"), h("span", { "data-o": "ahead" }, "▲ Full sail"), h("span", { "data-o": "starboard" }, "Starboard ▶"))),
 
           h("div", { class: "voy-brand", "aria-live": "polite" }, h("span", { class: "voy-mark" }, "emotif"), h("button", { class: "voy-sea", id: "voySea", type: "button", title: "The story of this sea (K)", onclick: () => this.showSeaStory() }, "The open sea")),
-          h("div", { class: "stage-tools" },
+          h("button", { class: "voy-menu", id: "voyMenu", type: "button", "aria-expanded": "false", "aria-controls": "stageTools", title: "Controls",
+            onclick: (e: Event) => { const open = document.body.classList.toggle("tools-open"); (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(open)); } },
+            h("span", { "aria-hidden": "true" }, "≡"), h("span", { class: "sr-only" }, "Controls")),
+          h("div", { class: "stage-tools", id: "stageTools" },
             h("button", { class: "btn small", id: "recentreBtn", onclick: () => { this.world.focusArm(false); this.world.resumeAutoRotate(); } }, "Recentre"),
             h("button", { class: "btn small", id: "viewBtn", title: "Stand on the deck and look around, or follow the ship (V)", onclick: () => this.setDeck(this.world.viewMode !== "deck") }, "Deck view"),
             h("button", { class: "btn small", id: "sideBtn", "aria-pressed": "false", onclick: () => this.setSidePanel(!document.body.classList.contains("side-open")) }, "Mood panel"),
             h("button", { class: "btn small", id: "logBtn", "aria-expanded": "false", "aria-controls": "logbook", onclick: () => this.toggleLogbook() }, "Logbook"),
             h("button", { class: "btn small", id: "soundBtn", "aria-pressed": "false", title: "Sea, wind and bells (M)", onclick: () => this.setAmbience(!this.soundOn) }, "Sound"),
-            h("button", { class: "btn small", id: "fsBtn", title: "Full screen (F)", onclick: () => this.toggleFullscreen() }, "Full screen"),
+            h("button", { class: "btn small", id: "fsBtn", title: "Full screen (F)", hidden: !(document.fullscreenEnabled || (document as unknown as { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled), onclick: () => this.toggleFullscreen() }, "Full screen"),
             h("button", { class: "btn small", id: "vrBtn", hidden: true, title: "Stand on the deck in a VR headset (Meta Quest browser)", onclick: () => void this.toggleVR() }, "Enter VR"),
             h("button", { class: "btn small", id: "phoneBtn", hidden: true, title: "Phone VR: move the phone to look around, or split the screen for a slide-in phone viewer", onclick: () => void this.cyclePhoneVR() }, "Phone VR"),
             h("button", { class: "btn small", id: "labBtn", title: "The full research app: headset setup, study, models, results", onclick: () => this.setVoyage(false) }, "Lab")),
@@ -2272,7 +2283,11 @@ class App {
       if (ul) ul.replaceChildren(...fit.map((f, c) => h("li", {}, h("span", { class: `chip ${cls(f.status)}` }, e.channels[c]), h("span", {}, this.fitAdvice(f.status)))));
     }
     if (needBase) {
-      $("baseFit").replaceChildren(...fit.map((f, c) => h("span", { class: `chip ${cls(f.status)}`, title: this.fitAdvice(f.status) }, `${e.channels[c]} ${f.status}`)));
+      // Plain words, not electrode codes: one chip when every sensor is fine, otherwise only the ones to fix.
+      const bad = fit.map((f, c) => ({ f, c })).filter(x => x.f.status !== "good");
+      $("baseFit").replaceChildren(...(bad.length === 0
+        ? [h("span", { class: "chip ok" }, `All ${fit.length} sensors have good contact`)]
+        : bad.map(({ f, c }) => h("span", { class: `chip ${cls(f.status)}`, title: `${e.channels[c]}: ${this.fitAdvice(f.status)}` }, `${sensorPlace(e.channels[c])}: ${f.status}`))));
     }
   }
 
