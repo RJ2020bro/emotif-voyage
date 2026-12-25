@@ -660,3 +660,28 @@ body.voyage.ui-idle:not(.tools-open) .voy-brand { opacity: 0; transition: opacit
 body.voyage.ui-idle:not(.tools-open) .voy-menu { opacity: .28; transition: opacity 1.2s ease 1s; }
 body.voyage.ui-idle .world-map { opacity: .22; }
 .voy-menu { transition: opacity .3s; }
+
+/* Audit fixes, Dec 25: every line on the start screen reads against bright sky, no text under 13 px,
+   thumb-sized checkboxes and links */
+.voy-kicker { letter-spacing: .02em; text-transform: none; font: 600 14px var(--font-sans); }
+.voy-lede { color: rgba(244, 241, 234, .95); }
+.voy-foot { color: rgba(244, 241, 234, .78); }
+.voy-foot a, .voy-sibling a { display: inline-block; padding: 6px 0; margin: -6px 0; }
+#voySteady, .lab input[type=checkbox], #worldExplore, #worldMind, #perfMode { width: 24px; height: 24px; flex: none; accent-color: #ffd58a; }
+.chip { font-size: 13px; }
+@media (max-width: 700px) {
+  body.voyage .voy-start { background: linear-gradient(0deg, rgba(5, 9, 14, .92) 0%, rgba(5, 9, 14, .8) 45%, rgba(5, 9, 14, .55) 75%, rgba(5, 9, 14, .3) 100%); }
+  .voy-kicker { font-size: 13.5px; }
+  .voy-keys { font-size: 13.5px; }
+  .voy-foot { font-size: 13.5px; line-height: 1.45; }
+  .voy-sea { font-size: 13px !important; }
+}
+@media (max-width: 900px) { .tabbar { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; } }
+.base-card .fit-chips .chip { font-size: 13px; padding: 3px 9px; }
+.voy-keys kbd { font-size: 13px; }
+#voySea { padding: 6px 0; display: inline-block; }
+.source-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.cards > *, .card-opt, .field { min-width: 0; }
+.field input, .field select { width: 100%; min-width: 0; box-sizing: border-box; }
+input[type=checkbox] { width: 22px; height: 22px; flex: none; }
+.row > * { min-width: 0; } input[type=file] { max-width: 100%; min-width: 0; font-size: 14px; }

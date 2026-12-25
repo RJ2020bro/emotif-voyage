@@ -278,7 +278,7 @@ void main() {
     // Each wave fades out once it is smaller than a few pixels at this distance, so the far sea does not shimmer.
     for (int i = 0; i < 10; i++) {
       float fi = float(i), a = fi * 2.39996 + 0.4, k = 0.16 * pow(1.45, fi), amp = 1.5 / pow(1.5, fi);
-      amp *= 1.0 - smoothstep(0.3, 1.0, k * dist * 0.018);
+      amp *= 1.0 - smoothstep(0.25, 1.0, k * dist * 0.026);
       if (amp < 0.002) break;
       vec2 dir = vec2(cos(a), sin(a));
       float ph = dot(dir, p) * k + t * sqrt(9.8 * k) * 0.55 + fi * 1.7;
@@ -299,7 +299,7 @@ void main() {
     if (uSkyOn > 0.5) {                            // the sea mirrors the real sky photo (clouds included), softly blurred
       float u = fract(atan(r.z, r.x) / 6.2831853 + 0.5 + uSkyRot);
       float vv = clamp(asin(clamp(r.y, 0.0, 1.0)) / 1.5707963, 0.004, 0.996);
-      vec3 photo = textureLod(tSky, vec2(u, vv), 1.0 + 2.0 * smoothstep(30.0, 300.0, dist)).rgb;
+      vec3 photo = textureLod(tSky, vec2(u, vv), 1.0 + 4.0 * smoothstep(25.0, 260.0, dist)).rgb;
       if (uSkyMix > 0.001) photo = mix(photo, refl * (0.45 + 1.1 * dot(photo, vec3(0.2126, 0.7152, 0.0722))), uSkyMix);
       refl = mix(refl, photo, smoothstep(0.01, 0.08, r.y));
     }
