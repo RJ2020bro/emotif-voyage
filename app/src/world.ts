@@ -918,13 +918,18 @@ export class World {
       this.orient = null;
     }
     this.phoneMode = mode;
+    this.phoneQ = null;
+    if (this.camera && this.viewMode === "deck") {   // viewer lenses spread each eye's image wide: a 90° view looks natural
+      this.camera.fov = mode === "stereo" ? 90 : 72;
+      this.camera.updateProjectionMatrix();
+    }
     if (mode === "stereo" && this.ok && !this.vrHud) this.buildVrHud();
     if (this.vrHud && !this.inVR) this.vrHud.mesh.visible = mode === "stereo";   // the deck dashboard, as in a headset
     if (this.renderer && mode !== "stereo") { this.renderer.setScissorTest(false); this.resize(); }
     return null;
   }
   /** Face forward again (the direction the phone points becomes straight ahead). */
-  recentrePhone() { this.orientYaw0 = null; }
+  recentrePhone() { this.orientYaw0 = null; this.phoneQ = null; }
   private static readonly Q_TILT = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));   // -90° about X: the camera looks out of the back of the phone
   /** Camera orientation from the phone's sensor (the standard device-orientation to camera mapping), with the yaw
    * at the moment phone VR began taken as straight ahead. */
@@ -937,8 +942,12 @@ export class World {
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(out), yaw = Math.atan2(-fwd.x, -fwd.z);
     if (this.orientYaw0 === null) this.orientYaw0 = yaw;
     out.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -this.orientYaw0));
+    // light smoothing of sensor jitter: most of each new reading at once, so head turns still feel immediate
+    if (this.phoneQ && this.phoneQ.angleTo(out) < 0.35) out.copy(this.phoneQ.slerp(out, 0.55));
+    this.phoneQ = (this.phoneQ ?? new THREE.Quaternion()).copy(out);
     return true;
   }
+  private phoneQ: THREE.Quaternion | null = null;
 
   // ---------------------------------------------------------------- deck view: first person, 360 degrees, on the ship
   /** "chase" follows the ship from behind and above; "deck" stands you at the bow (the VR rig, on a screen) and you
@@ -1021,7 +1030,7 @@ export class World {
     H.t -= dt;
     if (H.t > 0) return;
     H.t = 0.25;
-    const S = this.stageInfo, lan = this.lantern, helm = this.helm;
+    const S = this.stageInfo, lan = this.lantern, helm = this.helm, course = this.helmCourse;
     const title = S ? S.title : this.realm.title;
     const dw = this.dwellProgress, cl = this.clearing;
     const hint = this.aiming ? "Rocks ahead · focus to steer clear"
@@ -1030,7 +1039,10 @@ export class World {
       : this.shoreAction === "land" && !lan ? "Land close by · focus to go ashore"
       : S?.phase === "gate" ? "The way is open"
       : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave") : lan?.step === "kindle" ? "Focus to light the lantern"
-      : lan?.step === "send" ? "Relax to send the flame" : helm ? `Helm: ${helm === "ahead" ? "full sail" : helm} · focus to take it` : "";
+      : lan?.step === "send" ? "Relax to send the flame"
+      : course?.turning ? `Focus is turning you to ${course.dir < 0 ? "port" : "starboard"}`
+      : course ? `Holding course to ${course.dir < 0 ? "port" : "starboard"} · ${Math.ceil(course.left)} s`
+      : helm ? `Helm: ${helm === "ahead" ? "full sail" : helm} · focus to take it` : "";
     const key = `${title}|${hint}|${S ? Math.round(S.progress * 50) : -1}|${Math.round((dw ?? cl ?? -1) * 20)}`;
     if (key === H.text) return;
     H.text = key;
@@ -1166,6 +1178,7 @@ export class World {
     this.orb.add(this.halo);
     this.scene.add(this.orb);
     this.buildShip();
+    this.buildCourseArrow();
     this.buildWake();
     this.buildSeaLife();
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
@@ -1357,6 +1370,44 @@ export class World {
   }
 
   /** The spirit ship: a pointed hull, a mast and a billowing sail; the explorer's light is its masthead lantern. */
+  // ---------------------------------------------------------------- the course you picked, drawn on the water
+  /** A glowing chevron trail on the sea from the bow toward the course focus picked, so you can see your mind
+   * turning the ship (on screen, in a headset and in phone VR alike). Brighter while focus keeps turning it. */
+  private courseArrow: THREE.Group | null = null;
+  private buildCourseArrow() {
+    const g = new THREE.Group(), shape = new THREE.Shape();
+    shape.moveTo(0, 1.1); shape.lineTo(1.3, -0.4); shape.lineTo(0.55, -0.4); shape.lineTo(0, 0.35);
+    shape.lineTo(-0.55, -0.4); shape.lineTo(-1.3, -0.4); shape.closePath();
+    const geo = new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2);   // lies flat, pointing along -z
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0,
+        depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+      m.renderOrder = 3;
+      g.add(m);
+    }
+    g.visible = false;
+    this.courseArrow = g;
+    this.scene.add(g);
+  }
+  private updateCourseArrow() {
+    const g = this.courseArrow, c = this.helmCourse;
+    if (!g) return;
+    g.visible = !!c && this.mode === "world" && this.shipMode;
+    if (!g.visible || !c) return;
+    const h = this.helmHeading, y = this.terrain.waterY + 0.25, beat = 0.5 + 0.5 * Math.sin(this.time * (c.turning ? 7 : 3));
+    const fade = Math.min(1, c.left / 3);   // fades out over the last 3 s of the hold
+    g.children.forEach((m, i) => {
+      const r = 7 + i * 3.2, bow = 3.4;
+      // chevrons curve from the bow's line toward the new course, the farthest along it
+      const a = this.heading + Math.atan2(Math.sin(h - this.heading), Math.cos(h - this.heading)) * Math.min(1, (i + 1) / 3);
+      m.position.set(this.pos.x + Math.cos(this.heading) * bow + Math.cos(a) * r, y, this.pos.z + Math.sin(this.heading) * bow + Math.sin(a) * r);
+      m.rotation.set(0, -a - Math.PI / 2, 0);
+      const k = 1.6 + i * 0.35;
+      m.scale.set(k, 1, k);
+      ((m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = fade * (c.turning ? 0.55 + 0.35 * beat : 0.35 + 0.15 * beat) * (1 - i * 0.12);
+    });
+  }
+
   private buildShip() {
     const g = new THREE.Group();
     const sh = new THREE.Shape();
@@ -2158,6 +2209,7 @@ export class World {
       else if (this.deckView) this.placeRig();
       this.orb.scale.setScalar(0.3);   // the flame inside the masthead lantern's cage
       this.updateShipLook(dt);
+      this.updateCourseArrow();
       this.updateWake(dt);
     } else {
       for (const r of this.wakes) r.mesh.visible = false;
@@ -2297,7 +2349,8 @@ export class World {
   // ---------------------------------------------------------------- the brain helm and the lantern
   /** Brain-only steering with one control signal: the helm sweeps port, ahead, starboard, ahead (2.2 s each) and a
    * focus command takes the highlighted one (a scanning selector, as in single-switch interfaces). Port and
-   * starboard swing the course 45 degrees; ahead sets full sail. A relax command (outside a stage, without a flame
+   * starboard swing the course 45 degrees and hold it for 25 s; keep focusing and it keeps turning that way. Ahead
+   * sets full sail. A relax command (outside a stage, without a flame
    * to send) shortens sail. Near an unlit monument, focus kindles the masthead lantern; relaxing sends the flame. */
   static readonly HELM = ["port", "ahead", "starboard", "ahead"] as const;
   /** Control level (half the default focus threshold) above which the helm selector waits for the command. */
@@ -2305,6 +2358,12 @@ export class World {
   private helmT = 0;
   private helmUntil = 0;
   private helmHeading = 0;
+  /** -1 port, +1 starboard while a course you picked is being held; 0 otherwise. Holding focus keeps turning. */
+  private helmDir = 0;
+  /** How long a picked course holds before the pilot returns to the voyage goal (renewed while you keep focusing). */
+  static readonly HELM_HOLD_S = 25;
+  /** Extra turn per second while focus is held after picking port or starboard (radians). */
+  static readonly HELM_TURN_RATE = 0.35;
   private sailUntil = 0;
   private sailK = 1;
   private nearUnlit: Landmark | null = null;
@@ -2317,6 +2376,14 @@ export class World {
   }
   private helmLive = false;
   private playNow = false;
+  /** The course you are holding, for the HUD and the arrow on the water: which way, how far the bow still has to
+   * swing (degrees, signed: negative is to port), whether focus is turning it further, and seconds left. */
+  get helmCourse(): { dir: -1 | 1; offDeg: number; turning: boolean; left: number } | null {
+    if (!this.helmDir || this.time >= this.helmUntil) return null;
+    const d = Math.atan2(Math.sin(this.helmHeading - this.heading), Math.cos(this.helmHeading - this.heading));
+    return { dir: this.helmDir as -1 | 1, offDeg: Math.round(d * 180 / Math.PI), turning: this.control.command === "focus",
+      left: Math.max(0, this.helmUntil - this.time) };
+  }
   /** What a brain command does next near a monument: focus kindles the lantern, relax sends the flame. */
   get lantern(): { step: "kindle" | "send"; name: string } | null {
     if (this.carried) return { step: "send", name: this.carried.name };
@@ -2667,11 +2734,23 @@ export class World {
       } else if (this.helmLive) {
         const opt = World.HELM[Math.floor(this.helmT / 2.2) % 4];
         if (opt === "ahead") { this.sailK = 1.6; this.sailUntil = this.time + 8; }
-        else { this.helmHeading = this.heading + (opt === "port" ? -0.8 : 0.8); this.helmUntil = this.time + 10; }   // heading grows to starboard
+        else {   // heading grows to starboard
+          this.helmDir = opt === "port" ? -1 : 1;
+          this.helmHeading = this.heading + this.helmDir * 0.8;
+          this.helmUntil = this.time + World.HELM_HOLD_S;
+        }
+        if (opt === "ahead") this.helmDir = 0;
         this.helmT = 0;
         this.onInteract?.("helm", { x: P.x, z: P.z, t: this.time, placed: opt === "port" ? -1 : opt === "starboard" ? 1 : 0 });
       }
     }
+    // keep focusing after taking port or starboard and the course keeps swinging that way, so you can feel focus
+    // steering the ship; letting go holds the course you reached until the hold runs out
+    if (this.helmDir && this.time < this.helmUntil && cmd === "focus" && !edge && play && !ahead) {
+      this.helmHeading += this.helmDir * World.HELM_TURN_RATE * dt * motion;
+      this.helmUntil = Math.max(this.helmUntil, this.time + World.HELM_HOLD_S);
+    }
+    if (this.helmDir && this.time >= this.helmUntil) this.helmDir = 0;
     // a calm mind sees the rocks in time and the pilot steers round them; a stressed one needs to focus
     const calmness = clamp(0.5 + 0.6 * this.cur.v - 0.5 * Math.max(0, this.cur.a), 0, 1);
     if (ahead && ahead.state === "ahead" && Math.hypot(ahead.x - P.x, ahead.z - P.z) < 30 && calmness > 0.55) {
@@ -2891,7 +2970,7 @@ export class World {
     for (const h of this.hazards) this.scene.remove(h.g);
     this.hazards = []; this.dodges = 0; this.hits = 0; this.recoveries = []; this.regFrom = null; this.calmMeter = 0;
     if (this.stage) this.endStage(false);
-    this.stages = []; this.havenUntil = 0; this.calmBar = 0.35; this.flight = null; this.helmUntil = 0; this.sailUntil = 0;
+    this.stages = []; this.havenUntil = 0; this.calmBar = 0.35; this.flight = null; this.helmUntil = 0; this.helmDir = 0; this.sailUntil = 0;
     if (this.spark) this.spark.visible = false;
   }
 

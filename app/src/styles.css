@@ -446,7 +446,7 @@ ol.wiz > li[data-state="todo"] { border-style: dashed; }
 /* brain helm: the highlighted course is the one a focus command takes */
 .mind-hud .helm { display: flex; gap: 4px; }
 .mind-hud .helm span { padding: 4px 9px; border-radius: 8px; font: 600 12.5px var(--font-sans); color: rgba(255, 255, 255, .55); border: 1px solid rgba(255, 255, 255, .14); transition: background .25s, color .25s; }
-.mind-hud .helm span.on { background: #ffc46b; color: #1a1408; border-color: #ffc46b; }
+.mind-hud .helm span.on { background: linear-gradient(90deg, #ffc46b var(--charge, 0%), rgba(255, 196, 107, .38) var(--charge, 0%)); color: #1a1408; border-color: #ffc46b; }
 /* stage: name, calm meter and a breathing dot live in the one bottom bar (nothing over the middle of the view) */
 .mind-hud .stage-name { font: 600 13px var(--font-sans); color: #ffd58a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .mind-hud .stage-meter { width: 140px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .18); overflow: hidden; flex: none; }

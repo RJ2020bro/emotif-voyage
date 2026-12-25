@@ -399,6 +399,17 @@ class App {
     if (store.get("sound", true)) this.setAmbience(true);   // this click is the gesture that lets audio start
     $("liveViewport").focus?.();
   }
+  private wakeLock: WakeLockSentinel | null = null;
+  private lastTap = 0;
+  /** In phone VR, a double tap anywhere (most viewers have a tap button, or tap the phone's edge) makes the way you
+   * face now straight ahead again, so drift or a slipped mount never leaves the bow behind you. */
+  private onPhoneTap = (e: TouchEvent | MouseEvent) => {
+    if (this.world.phoneMode === "off") return;
+    if ((e.target as HTMLElement | null)?.closest?.("button, input, select, a")) return;
+    const now = performance.now();
+    if (now - this.lastTap < 350) { this.world.recentrePhone(); this.world.showToast("Facing forward", 1.5, "Phone VR", ""); this.lastTap = 0; }
+    else this.lastTap = now;
+  };
   /** Phone VR: off → move the phone to look around → split screen for a phone viewer → off. */
   async cyclePhoneVR() {
     const next = this.world.phoneMode === "off" ? "look" : this.world.phoneMode === "look" ? "stereo" : "off";
@@ -407,14 +418,21 @@ class App {
   async setPhoneVR(mode: "off" | "look" | "stereo") {
     const err = await this.world.setPhoneMode(mode);
     if (err) { this.world.showToast(err, 0, "Phone VR", ""); return; }
+    document.removeEventListener("touchend", this.onPhoneTap);
+    if (mode !== "off") document.addEventListener("touchend", this.onPhoneTap, { passive: true });
     document.body.classList.toggle("phone-stereo", mode === "stereo");
     $("phoneExit").hidden = mode !== "stereo";
     $("phoneBtn").textContent = mode === "off" ? "Phone VR" : mode === "look" ? "Split screen" : "Phone VR";
     $("phoneBtn").setAttribute("aria-pressed", String(mode !== "off"));
+    // the screen must not dim or lock while the phone is on your head
+    if (mode !== "off" && !this.wakeLock) {
+      try { this.wakeLock = await (navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<WakeLockSentinel> } }).wakeLock?.request("screen") ?? null; }
+      catch { this.wakeLock = null; }
+    } else if (mode === "off" && this.wakeLock) { void this.wakeLock.release().catch(() => undefined); this.wakeLock = null; }
     if (mode === "stereo") {   // full screen, landscape, the phone goes in the viewer
       try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed: the page still splits */ }
       try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.("landscape"); } catch { /* not supported */ }
-      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward.", 5, "Phone VR", "");
+      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward. Double-tap the viewer to face forward again.", 6, "Phone VR", "");
       setTimeout(() => this.world.recentrePhone(), 2500);
     } else if (mode === "look") this.world.showToast("Move the phone to look around", 3, "Phone VR", "");
     else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
@@ -1576,7 +1594,7 @@ class App {
 
   /** The brain-control line under the world: what the decoder's command does next, the helm, the storm meter.
    * Driven by this computer's decoder, or by the relay on a headset viewer. */
-  paintMindHud(st: { level: number; command: Command | null; held: boolean }) {
+  paintMindHud(st: { level: number; command: Command | null; held: boolean; holdFor?: number }) {
     const hud = $("mindHud");
     hud.hidden = !this.world.interactive;
     if (this.world.interactive) {
@@ -1585,7 +1603,7 @@ class App {
       $("mindNeg").style.width = `${Math.max(0, -L) * 50}%`;
       $("mindLabel").textContent = st.held ? "Face activity · holding" : st.command === "focus" ? "Focus" : st.command === "relax" ? "Relax" : "Steady";
       this.world.gameOn = !this.runner.running;   // no game prompts during a study protocol
-      const W = this.world, rocks = W.aiming, S = W.stageInfo, lan = W.lantern, helm = W.helm;
+      const W = this.world, rocks = W.aiming, S = W.stageInfo, lan = W.lantern, helm = W.helm, course = W.helmCourse;
       const R = W.realm, seaText = R.name ? `${R.title} · ${STATE_LABEL[R.name as keyof typeof STATE_LABEL] ?? R.name}` : R.title;
       if ($("voySea").textContent !== seaText) $("voySea").textContent = seaText;
       hud.classList.toggle("task", rocks || !!lan);
@@ -1604,11 +1622,22 @@ class App {
         : lan?.step === "kindle" ? `${lan.name} · focus to light the lantern`
         : lan?.step === "send" ? `Relax to send the flame to ${lan.name}`
         : W.sailTrim === "full" ? "Full sail" : W.sailTrim === "short" ? "Sail shortened"
+        : course && course.turning ? `Your focus is turning the ship to ${course.dir < 0 ? "port" : "starboard"} · let go to hold this course`
+        : course ? `Holding your course to ${course.dir < 0 ? "port" : "starboard"}${Math.abs(course.offDeg) > 4 ? ` · ${Math.abs(course.offDeg)}° to go` : ""} · ${Math.ceil(course.left)} s`
         : helm ? "Focus when your course lights up · relax to slow"
         : `Sailing${W.goalName ? ` to ${W.goalName}` : ""}`;
       const hl = $("helm");
       hl.hidden = !helm || !!S;
-      if (helm) hl.querySelectorAll<HTMLElement>("span").forEach(x => x.classList.toggle("on", x.dataset.o === helm));
+      if (helm) {
+        // the lit course fills as focus builds: half way as the level rises to the bar, full when the command fires
+        const thr = this.mind.threshold, lv = st.held ? 0 : st.level;
+        const charge = st.command === "focus" ? 1 : lv <= thr ? 0.5 * Math.max(0, lv) / thr : 0.5 + 0.5 * Math.min(1, (st.holdFor ?? 0) / this.mind.dwell);
+        hl.querySelectorAll<HTMLElement>("span").forEach(x => {
+          const on = x.dataset.o === helm;
+          x.classList.toggle("on", on);
+          x.style.setProperty("--charge", on ? `${Math.round(charge * 100)}%` : "0%");
+        });
+      }
       $("stageName").hidden = $("stageMeter").hidden = !S || rocks;
       $("breathDot").hidden = !S || S.phase !== "storm" || rocks;
       if (S) {
