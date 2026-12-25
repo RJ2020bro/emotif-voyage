@@ -489,10 +489,15 @@ def check_mind_control(page):
     wait(page, "window.emotif.world.helm !== null && !document.getElementById('helm').hidden", 15, "helm shown on the HUD")
     # focus builds first (level up, no command yet), as with the real decoder's dwell: the highlighted course holds
     page.evaluate("window.emotif.mind.update = () => ({ level: 1.2, command: null, holdFor: 0.5, held: false })")
-    wait(page, "window.emotif.world.control.level > 1", 20, "focus is building")
-    h1 = page.evaluate("window.emotif.world.helm")
+    wait(page, "window.emotif.world.control.level > 1 && window.emotif.world.control.command === 'idle'", 20, "focus is building")
+    diag = """(() => { const w = window.emotif.world; return { helm: w.helm, t: w.helmT, cmd: w.control.command,
+      level: w.control.level, stage: w.stage && w.stage.phase, land: !!w.landAt, live: w.helmLive }; })()"""
+    a = page.evaluate(diag)
     page.wait_for_timeout(1500)   # longer than one 2.2 s helm slot at EMOTIF_TIME_SCALE=3
-    assert page.evaluate("window.emotif.world.helm") == h1, "the highlighted course holds while focus builds"
+    b = page.evaluate(diag)
+    # while focus is building the selector's clock stands still (a gate or landing taking over the helm is a
+    # different state and is reported, not hidden)
+    assert b["helm"] == a["helm"] and b["t"] == a["t"], f"the highlighted course holds while focus builds: {a} -> {b}"
     # put the held selector on port, then the command fires
     page.evaluate("""(() => { const e = window.emotif, w = e.world; w.helmT = 0.5; w.testH0 = w.heading;
       e.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false }); })()""")
