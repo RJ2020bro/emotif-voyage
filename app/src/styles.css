@@ -651,3 +651,12 @@ body.voyage .voy-start { overflow-y: auto; -webkit-overflow-scrolling: touch;
   body.voyage .world-map { top: calc(54px + env(safe-area-inset-top, 0px)) !important; }
   body.voyage.tools-open .world-map { top: calc(92px + env(safe-area-inset-top, 0px)) !important; }
 }
+
+/* Immersion: once the screen is left alone, everything but the sea fades back. A soft vignette
+   frames the view like a lens, drawn by CSS so it costs the GPU nothing. */
+.viewport::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(4, 10, 18, .38) 100%); }
+body.voyage.ui-idle:not(.tools-open) .voy-brand { opacity: 0; transition: opacity 1.2s ease 1s; }
+body.voyage.ui-idle:not(.tools-open) .voy-menu { opacity: .28; transition: opacity 1.2s ease 1s; }
+body.voyage.ui-idle .world-map { opacity: .22; }
+.voy-menu { transition: opacity .3s; }

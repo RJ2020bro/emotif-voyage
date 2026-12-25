@@ -264,37 +264,56 @@ void main() { vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Pos
 const WATER_FS = /* glsl */`
 uniform vec3 uWater, uSky, uSunDir, uSunColor, uAccent;
 uniform float uFoam;
-uniform float uWaterTime, uWave, uNeon;
+uniform float uWaterTime, uWave, uNeon, uSkyOn, uSkyRot, uSkyMix;
+uniform sampler2D tSky;
 varying vec3 vWorld;
 ${GRADE}
 uniform vec3 uTop, uHorizon;
 void main() {
   vec2 p = vWorld.xz; float t = uWaterTime;
   if (uNatural > 0.5) {
-    vec2 d = vec2(0.0);
+    vec2 d = vec2(0.0); float hgt = 0.0;
     float dist = length(vWorld - cameraPosition);
-    for (int i = 0; i < 4; i++) {               // sum of travelling waves in four directions, longest first
-      float fi = float(i), a = fi * 2.39996 + 0.4, k = 0.18 * pow(1.7, fi), amp = 0.5 / pow(1.9, fi);
+    // ten travelling waves at golden-angle headings, longest first: smooth slopes with no grid pattern.
+    // Each wave fades out once it is smaller than a few pixels at this distance, so the far sea does not shimmer.
+    for (int i = 0; i < 10; i++) {
+      float fi = float(i), a = fi * 2.39996 + 0.4, k = 0.16 * pow(1.45, fi), amp = 1.5 / pow(1.5, fi);
+      amp *= 1.0 - smoothstep(0.3, 1.0, k * dist * 0.018);
+      if (amp < 0.002) break;
       vec2 dir = vec2(cos(a), sin(a));
-      d += dir * cos(dot(dir, p) * k + t * (1.2 + 0.35 * fi)) * k * amp;
+      float ph = dot(dir, p) * k + t * sqrt(9.8 * k) * 0.55 + fi * 1.7;
+      d += dir * cos(ph) * k * amp; hgt += sin(ph) * amp;
     }
-    d += (vec2(vn(p * 1.7 + t * 0.6), vn(p * 1.7 - t * 0.5 + 9.0)) - 0.5) * 0.35;
-    float near = 1.0 - smoothstep(8.0, 70.0, dist);   // fine ripples close to the ship, so the near sea is crisp, not smeared
+    vec2 q = mat2(0.8, -0.6, 0.6, 0.8) * p;       // a rotated, slow breakup so long rows of waves never line up
+    d += (vec2(vn(q * 0.9 + t * 0.25), vn(q * 0.9 - t * 0.21 + 9.0)) - 0.5) * 0.2 * (1.0 - smoothstep(50.0, 220.0, dist));
+    float near = 1.0 - smoothstep(6.0, 55.0, dist);   // wind ripples close to the ship, on rotated grids so no squares show
     if (near > 0.0) {
-      d += (vec2(vn(p * 4.3 + t * 1.1), vn(p * 4.3 - t * 0.9 + 3.0)) - 0.5) * 0.24 * near;
-      d += (vec2(vn(p * 9.7 - t * 1.6), vn(p * 9.7 + t * 1.3 + 5.0)) - 0.5) * 0.12 * near;
+      vec2 q2 = mat2(0.6, 0.8, -0.8, 0.6) * p;
+      d += (vec2(vn(q * 3.3 + t * 0.9), vn(q * 3.3 - t * 0.8 + 3.0)) - 0.5) * 0.22 * near;
+      d += (vec2(vn(q2 * 7.9 - t * 1.4), vn(q2 * 7.9 + t * 1.2 + 5.0)) - 0.5) * 0.12 * near;
     }
-    d *= 1.0 - 0.85 * smoothstep(40.0, 320.0, dist);   // calm the far sea: small ripples there only shimmer (aliasing)
     vec3 n = normalize(vec3(-d.x * uWave, 1.0, -d.y * uWave));
     vec3 v = normalize(cameraPosition - vWorld);
-    vec3 r = reflect(-v, n);
+    vec3 r = reflect(-v, n); r.y = abs(r.y);
     vec3 refl = mix(mix(uHorizon, uTop, 0.45), uTop, pow(clamp(r.y, 0.0, 1.0), 0.5));
+    if (uSkyOn > 0.5) {                            // the sea mirrors the real sky photo (clouds included), softly blurred
+      float u = fract(atan(r.z, r.x) / 6.2831853 + 0.5 + uSkyRot);
+      float vv = clamp(asin(clamp(r.y, 0.0, 1.0)) / 1.5707963, 0.004, 0.996);
+      vec3 photo = textureLod(tSky, vec2(u, vv), 1.0 + 2.0 * smoothstep(30.0, 300.0, dist)).rgb;
+      if (uSkyMix > 0.001) photo = mix(photo, refl * (0.45 + 1.1 * dot(photo, vec3(0.2126, 0.7152, 0.0722))), uSkyMix);
+      refl = mix(refl, photo, smoothstep(0.01, 0.08, r.y));
+    }
     float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-    float spec = pow(max(dot(r, uSunDir), 0.0), 220.0) * 3.0 + pow(max(dot(r, uSunDir), 0.0), 24.0) * 0.12;
-    vec3 col = mix(uWater * 0.22, refl, fres) + uSunColor * spec;
+    float sr = max(dot(r, uSunDir), 0.0);
+    float spec = pow(sr, 400.0) * 5.0 + pow(sr, 60.0) * 0.35 + pow(sr, 8.0) * 0.05;   // sharp glints on a soft glitter path
+    vec3 deep = uWater * 0.18, shallow = uWater * vec3(0.55, 1.05, 1.0) * 0.9;
+    // light through the wave tops: crests facing away from the sun glow teal (subsurface scattering)
+    float sss = pow(max(dot(-v, uSunDir) * 0.5 + 0.5, 0.0), 3.0) * clamp(hgt * 0.35 + 0.35, 0.0, 1.0);
+    vec3 body = mix(deep, shallow, sss * (0.35 + 0.65 * (1.0 - n.y) * 6.0) * 0.6) * (0.6 + 0.4 * max(uSunDir.y, 0.0));
+    vec3 col = mix(body, refl, fres) + uSunColor * spec;
     if (uFoam > 0.01) {
-      float crest = smoothstep(0.62, 0.9, vn(p * 0.9 + vec2(t * 0.7, -t * 0.4)) * 0.6 + length(d) * 0.9);
-      col += vec3(0.85) * crest * uFoam * 0.35 * (1.0 - fres);
+      float crest = smoothstep(0.55, 0.95, hgt * 0.28 + vn(q * 0.7 + vec2(t * 0.5, -t * 0.3)) * 0.55);
+      col += vec3(0.88) * crest * uFoam * 0.42 * (1.0 - fres);
     }      // whitecaps: stormy (aroused, unpleasant) seas
     col = mix(col, airColor(vWorld, uFogColor, uSunDir, uSunColor), airF(vWorld));
     gl_FragColor = vec4(aces(grade(col) * 1.05), 1.0);
