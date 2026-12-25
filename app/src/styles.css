@@ -1,7 +1,7 @@
 /* Emotif. Layout: instrument shell (sidebar + status bar) around a live 3-D viewport; dense, quiet panels;
    colour reserved for signal state and affect. Light and dark themes share one token set. */
 :root {
-  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --font-display: "Alegreya", "Iowan Old Style", Palatino, Georgia, serif;   /* a calligraphic book face: old sea charts and myth, not a stock UI serif */
   --bg: #eef0ec;
   --surface: #ffffff;
   --surface-2: #f5f6f3;
@@ -685,3 +685,8 @@ body.voyage.ui-idle .world-map { opacity: .22; }
 .field input, .field select { width: 100%; min-width: 0; box-sizing: border-box; }
 input[type=checkbox] { width: 22px; height: 22px; flex: none; }
 .row > * { min-width: 0; } input[type=file] { max-width: 100%; min-width: 0; font-size: 14px; }
+/* Start screen: buttons cut like chart labels rather than stock pills; the steady-control box drawn to match */
+.voy-actions .voy-btn:not(.ghost) { border-radius: 10px; font-family: var(--font-display); font-weight: 700; font-size: 20px; letter-spacing: .01em; }
+#voySteady { appearance: none; -webkit-appearance: none; width: 24px; height: 24px; border: 2px solid rgba(244, 241, 234, .65); border-radius: 6px; background: rgba(5, 9, 14, .3); cursor: pointer; }
+#voySteady:checked { background: #ffd58a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='%23161208' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px no-repeat; border-color: #ffd58a; }
+#voySteady:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
