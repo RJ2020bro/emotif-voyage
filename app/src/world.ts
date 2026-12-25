@@ -1484,9 +1484,7 @@ export class World {
     sg.rotateY(Math.PI / 2);
     this.sail = new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: 0xf3ead6, emissive: 0x3d3a33, side: THREE.DoubleSide }));
     this.sail.position.set(0.45, MAST - 1.85, 0);
-    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.06, 1.6, 6), wood);
-    bow.rotation.z = -Math.PI / 2 - 0.35;
-    bow.position.set(3.6, 0.55, 0);
+    const bow = new THREE.Group();   // the stem post now comes from the lofted hull and the bowsprit below
     // gunwale: a rounded rail along the hull's top edge, so the ship frames the view from the deck
     const sheerY = (x: number) => { const u = (x + 2.62) / 6.04; return 0.52 + 0.36 * Math.pow(Math.max(0, u - 0.55) / 0.45, 2) + 0.2 * Math.pow(Math.max(0, 0.25 - u) / 0.25, 2); };
     const rim = sh.getPoints(24).map(p => new THREE.Vector3(p.x * 1.03, sheerY(p.x) + 0.02, -p.y * 1.09));
@@ -1515,7 +1513,7 @@ export class World {
     const tiller = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 1.1, 6), wood);
     tiller.rotation.z = Math.PI / 2 - 0.12; tiller.position.set(-2.3, 0.86, 0);
     const sprit = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 2.0, 7), wood);
-    sprit.rotation.z = -Math.PI / 2 + 0.28; sprit.position.set(4.1, 1.05, 0);
+    sprit.rotation.z = -Math.PI / 2 + 0.12; sprit.position.set(4.15, 0.98, 0);   // low and nearly level, so it never blocks the view ahead
     const house = new THREE.Group();
     const walls = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.62, 1.2), hullWood);
     walls.position.y = 0.31;
