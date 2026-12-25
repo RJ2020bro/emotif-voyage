@@ -29,6 +29,14 @@ import artifactModel from "../../models/artifact_detector.json";
 
 // ------------------------------------------------------------------ helpers
 type Attrs = Record<string, string | number | boolean | ((e: Event) => void) | undefined>;
+/** Where an electrode sits, in words a player understands (10-20 names → head position). */
+function sensorPlace(ch: string): string {
+  const m: Record<string, string> = { AF3: "Left forehead", AF4: "Right forehead", F3: "Left forehead", F4: "Right forehead", Fp1: "Left brow", Fp2: "Right brow",
+    T7: "Left temple", T8: "Right temple", TP9: "Behind left ear", TP10: "Behind right ear", Pz: "Back of head", Oz: "Back of head", O1: "Back left", O2: "Back right",
+    C3: "Left top", C4: "Right top", Cz: "Top of head", Fz: "Front top" };
+  return m[ch] ?? ch;
+}
+
 function h<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ...kids: (Node | string | null | undefined | false)[]): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   for (const [k, v] of Object.entries(attrs)) {
@@ -391,6 +399,17 @@ class App {
     if (store.get("sound", true)) this.setAmbience(true);   // this click is the gesture that lets audio start
     $("liveViewport").focus?.();
   }
+  private wakeLock: WakeLockSentinel | null = null;
+  private lastTap = 0;
+  /** In phone VR, a double tap anywhere (most viewers have a tap button, or tap the phone's edge) makes the way you
+   * face now straight ahead again, so drift or a slipped mount never leaves the bow behind you. */
+  private onPhoneTap = (e: TouchEvent | MouseEvent) => {
+    if (this.world.phoneMode === "off") return;
+    if ((e.target as HTMLElement | null)?.closest?.("button, input, select, a")) return;
+    const now = performance.now();
+    if (now - this.lastTap < 350) { this.world.recentrePhone(); this.world.showToast("Facing forward", 1.5, "Phone VR", ""); this.lastTap = 0; }
+    else this.lastTap = now;
+  };
   /** Phone VR: off → move the phone to look around → split screen for a phone viewer → off. */
   async cyclePhoneVR() {
     const next = this.world.phoneMode === "off" ? "look" : this.world.phoneMode === "look" ? "stereo" : "off";
@@ -399,14 +418,21 @@ class App {
   async setPhoneVR(mode: "off" | "look" | "stereo") {
     const err = await this.world.setPhoneMode(mode);
     if (err) { this.world.showToast(err, 0, "Phone VR", ""); return; }
+    document.removeEventListener("touchend", this.onPhoneTap);
+    if (mode !== "off") document.addEventListener("touchend", this.onPhoneTap, { passive: true });
     document.body.classList.toggle("phone-stereo", mode === "stereo");
     $("phoneExit").hidden = mode !== "stereo";
     $("phoneBtn").textContent = mode === "off" ? "Phone VR" : mode === "look" ? "Split screen" : "Phone VR";
     $("phoneBtn").setAttribute("aria-pressed", String(mode !== "off"));
+    // the screen must not dim or lock while the phone is on your head
+    if (mode !== "off" && !this.wakeLock) {
+      try { this.wakeLock = await (navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<WakeLockSentinel> } }).wakeLock?.request("screen") ?? null; }
+      catch { this.wakeLock = null; }
+    } else if (mode === "off" && this.wakeLock) { void this.wakeLock.release().catch(() => undefined); this.wakeLock = null; }
     if (mode === "stereo") {   // full screen, landscape, the phone goes in the viewer
       try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed: the page still splits */ }
       try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.("landscape"); } catch { /* not supported */ }
-      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward.", 5, "Phone VR", "");
+      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward. Double-tap the viewer to face forward again.", 6, "Phone VR", "");
       setTimeout(() => this.world.recentrePhone(), 2500);
     } else if (mode === "look") this.world.showToast("Move the phone to look around", 3, "Phone VR", "");
     else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
@@ -681,13 +707,16 @@ class App {
               h("span", { "data-o": "port" }, "◀ Port"), h("span", { "data-o": "ahead" }, "▲ Full sail"), h("span", { "data-o": "starboard" }, "Starboard ▶"))),
 
           h("div", { class: "voy-brand", "aria-live": "polite" }, h("span", { class: "voy-mark" }, "emotif"), h("button", { class: "voy-sea", id: "voySea", type: "button", title: "The story of this sea (K)", onclick: () => this.showSeaStory() }, "The open sea")),
-          h("div", { class: "stage-tools" },
+          h("button", { class: "voy-menu", id: "voyMenu", type: "button", "aria-expanded": "false", "aria-controls": "stageTools", title: "Controls",
+            onclick: (e: Event) => { const open = document.body.classList.toggle("tools-open"); (e.currentTarget as HTMLElement).setAttribute("aria-expanded", String(open)); } },
+            h("span", { "aria-hidden": "true" }, "≡"), h("span", { class: "sr-only" }, "Controls")),
+          h("div", { class: "stage-tools", id: "stageTools" },
             h("button", { class: "btn small", id: "recentreBtn", onclick: () => { this.world.focusArm(false); this.world.resumeAutoRotate(); } }, "Recentre"),
             h("button", { class: "btn small", id: "viewBtn", title: "Stand on the deck and look around, or follow the ship (V)", onclick: () => this.setDeck(this.world.viewMode !== "deck") }, "Deck view"),
             h("button", { class: "btn small", id: "sideBtn", "aria-pressed": "false", onclick: () => this.setSidePanel(!document.body.classList.contains("side-open")) }, "Mood panel"),
             h("button", { class: "btn small", id: "logBtn", "aria-expanded": "false", "aria-controls": "logbook", onclick: () => this.toggleLogbook() }, "Logbook"),
             h("button", { class: "btn small", id: "soundBtn", "aria-pressed": "false", title: "Sea, wind and bells (M)", onclick: () => this.setAmbience(!this.soundOn) }, "Sound"),
-            h("button", { class: "btn small", id: "fsBtn", title: "Full screen (F)", onclick: () => this.toggleFullscreen() }, "Full screen"),
+            h("button", { class: "btn small", id: "fsBtn", title: "Full screen (F)", hidden: !(document.fullscreenEnabled || (document as unknown as { webkitFullscreenEnabled?: boolean }).webkitFullscreenEnabled), onclick: () => this.toggleFullscreen() }, "Full screen"),
             h("button", { class: "btn small", id: "vrBtn", hidden: true, title: "Stand on the deck in a VR headset (Meta Quest browser)", onclick: () => void this.toggleVR() }, "Enter VR"),
             h("button", { class: "btn small", id: "phoneBtn", hidden: true, title: "Phone VR: move the phone to look around, or split the screen for a slide-in phone viewer", onclick: () => void this.cyclePhoneVR() }, "Phone VR"),
             h("button", { class: "btn small", id: "labBtn", title: "The full research app: headset setup, study, models, results", onclick: () => this.setVoyage(false) }, "Lab")),
@@ -702,23 +731,25 @@ class App {
           h("div", { class: "voy-start", id: "voyStart", hidden: true },
             h("div", { class: "voy-start-inner" },
               h("span", { class: "voy-kicker" }, "A neurofeedback voyage"),
-              h("h2", { class: "voy-title" }, "Sail a sea that reads your mind"),
+              h("h2", { class: "voy-title" }, "Sail a sea that follows your brain"),
               h("p", { class: "voy-lede" }, "Five EEG sensors. Brain signals only, never your face. Storms hold the ship until you settle; then the way opens."),
               h("div", { class: "voy-actions" },
                 h("button", { class: "voy-btn primary", type: "button", id: "voyBegin", onclick: () => this.voyageBegin() }, "Begin the voyage"),
-                h("button", { class: "voy-btn", type: "button", onclick: () => { this.setVoyage(false); this.go("setup"); } }, "Connect an Emotiv Insight"),
+                h("button", { class: "voy-btn", type: "button", onclick: () => { this.setVoyage(false); this.go("setup"); } }, "Connect a headset"),
+                h("button", { class: "voy-btn ghost", type: "button", id: "voyScience", onclick: () => { this.setVoyage(false); this.go("method"); } }, "The research"),
                 h("button", { class: "voy-btn", type: "button", id: "voyVR", hidden: true, onclick: () => { this.voyageBegin(); void this.toggleVR(); } }, "Begin in VR")),
               h("ul", { class: "voy-keys", "aria-label": "Controls" },
-                h("li", {}, h("kbd", {}, "Drag"), " or ", h("kbd", {}, "← →"), " look around"),
+                h("li", {}, h("kbd", {}, "Drag"), h("span", { class: "keys-only" }, " or ", h("kbd", {}, "← →")), " to look around"),
                 h("li", {}, h("kbd", {}, "Tap"), " a monument for its story"),
-                h("li", {}, h("kbd", {}, "V"), " view ", h("kbd", {}, "M"), " sound ", h("kbd", {}, "L"), " logbook"),
-                h("li", {}, h("kbd", {}, "G"), " go ashore or board ", h("kbd", {}, "W"), " walk ", h("kbd", {}, "K"), " the sea's story")),
+                h("li", { class: "keys-only" }, h("kbd", {}, "V"), " view ", h("kbd", {}, "M"), " sound ", h("kbd", {}, "L"), " logbook"),
+                h("li", { class: "keys-only" }, h("kbd", {}, "G"), " go ashore ", h("kbd", {}, "W"), " walk ", h("kbd", {}, "K"), " the sea's story")),
               h("label", { class: "voy-home", title: "Raises the focus/relax bar from 0.7 to 0.9 z. On 32 Insight recordings this cut unintended commands from 3.2 to 2.2 per minute, but answered fewer deliberate ones." },
                 h("input", { type: "checkbox", id: "voySteady", checked: steadyControl(), onchange: (e: Event) => this.setSteady((e.target as HTMLInputElement).checked) }),
                 h("span", {}, "Steady control (fewer accidental commands)")),
               h("label", { class: "voy-home", id: "voyHome", hidden: true },
                 h("input", { type: "checkbox", id: "voyHomeOn", checked: true }), h("span", { id: "voyHomeText" }, "Return to your isles")),
-              h("p", { class: "voy-foot" }, "Starts with a simulated EEG stream until a headset is connected. Research build: human study in progress."))),
+              h("p", { class: "voy-foot" }, "A relaxation game and research tool, not a treatment. Starts with a simulated EEG stream until a headset is connected. ", h("a", { href: "privacy.html" }, "Privacy"), "."),
+              h("p", { class: "voy-foot voy-sibling" }, "Emotif Voyage adds a 360° sea and VR to Emotif. The decoder and its research: ", h("a", { href: "https://rj2020bro.github.io/emotif/" }, "Emotif"), "."))),
           h("div", { class: "base-card", id: "baseCard", hidden: true },
             h("div", { class: "base-top" }, h("b", {}, "Resting baseline"), h("span", { class: "num", id: "baseTime" }, "")),
             h("div", { class: "meter" }, h("i", { id: "baseBar" })),
@@ -1563,7 +1594,7 @@ class App {
 
   /** The brain-control line under the world: what the decoder's command does next, the helm, the storm meter.
    * Driven by this computer's decoder, or by the relay on a headset viewer. */
-  paintMindHud(st: { level: number; command: Command | null; held: boolean }) {
+  paintMindHud(st: { level: number; command: Command | null; held: boolean; holdFor?: number }) {
     const hud = $("mindHud");
     hud.hidden = !this.world.interactive;
     if (this.world.interactive) {
@@ -1572,7 +1603,7 @@ class App {
       $("mindNeg").style.width = `${Math.max(0, -L) * 50}%`;
       $("mindLabel").textContent = st.held ? "Face activity · holding" : st.command === "focus" ? "Focus" : st.command === "relax" ? "Relax" : "Steady";
       this.world.gameOn = !this.runner.running;   // no game prompts during a study protocol
-      const W = this.world, rocks = W.aiming, S = W.stageInfo, lan = W.lantern, helm = W.helm;
+      const W = this.world, rocks = W.aiming, S = W.stageInfo, lan = W.lantern, helm = W.helm, course = W.helmCourse;
       const R = W.realm, seaText = R.name ? `${R.title} · ${STATE_LABEL[R.name as keyof typeof STATE_LABEL] ?? R.name}` : R.title;
       if ($("voySea").textContent !== seaText) $("voySea").textContent = seaText;
       hud.classList.toggle("task", rocks || !!lan);
@@ -1591,11 +1622,22 @@ class App {
         : lan?.step === "kindle" ? `${lan.name} · focus to light the lantern`
         : lan?.step === "send" ? `Relax to send the flame to ${lan.name}`
         : W.sailTrim === "full" ? "Full sail" : W.sailTrim === "short" ? "Sail shortened"
+        : course && course.turning ? `Your focus is turning the ship to ${course.dir < 0 ? "port" : "starboard"} · let go to hold this course`
+        : course ? `Holding your course to ${course.dir < 0 ? "port" : "starboard"}${Math.abs(course.offDeg) > 4 ? ` · ${Math.abs(course.offDeg)}° to go` : ""} · ${Math.ceil(course.left)} s`
         : helm ? "Focus when your course lights up · relax to slow"
         : `Sailing${W.goalName ? ` to ${W.goalName}` : ""}`;
       const hl = $("helm");
       hl.hidden = !helm || !!S;
-      if (helm) hl.querySelectorAll<HTMLElement>("span").forEach(x => x.classList.toggle("on", x.dataset.o === helm));
+      if (helm) {
+        // the lit course fills as focus builds: half way as the level rises to the bar, full when the command fires
+        const thr = this.mind.threshold, lv = st.held ? 0 : st.level;
+        const charge = st.command === "focus" ? 1 : lv <= thr ? 0.5 * Math.max(0, lv) / thr : 0.5 + 0.5 * Math.min(1, (st.holdFor ?? 0) / this.mind.dwell);
+        hl.querySelectorAll<HTMLElement>("span").forEach(x => {
+          const on = x.dataset.o === helm;
+          x.classList.toggle("on", on);
+          x.style.setProperty("--charge", on ? `${Math.round(charge * 100)}%` : "0%");
+        });
+      }
       $("stageName").hidden = $("stageMeter").hidden = !S || rocks;
       $("breathDot").hidden = !S || S.phase !== "storm" || rocks;
       if (S) {
@@ -2270,7 +2312,11 @@ class App {
       if (ul) ul.replaceChildren(...fit.map((f, c) => h("li", {}, h("span", { class: `chip ${cls(f.status)}` }, e.channels[c]), h("span", {}, this.fitAdvice(f.status)))));
     }
     if (needBase) {
-      $("baseFit").replaceChildren(...fit.map((f, c) => h("span", { class: `chip ${cls(f.status)}`, title: this.fitAdvice(f.status) }, `${e.channels[c]} ${f.status}`)));
+      // Plain words, not electrode codes: one chip when every sensor is fine, otherwise only the ones to fix.
+      const bad = fit.map((f, c) => ({ f, c })).filter(x => x.f.status !== "good");
+      $("baseFit").replaceChildren(...(bad.length === 0
+        ? [h("span", { class: "chip ok" }, `All ${fit.length} sensors have good contact`)]
+        : bad.map(({ f, c }) => h("span", { class: `chip ${cls(f.status)}`, title: `${e.channels[c]}: ${this.fitAdvice(f.status)}` }, `${sensorPlace(e.channels[c])}: ${f.status}`))));
     }
   }
 

@@ -1,7 +1,7 @@
 /* Emotif. Layout: instrument shell (sidebar + status bar) around a live 3-D viewport; dense, quiet panels;
    colour reserved for signal state and affect. Light and dark themes share one token set. */
 :root {
-  --font-display: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, "Times New Roman", serif;
+  --font-display: "Alegreya", "Iowan Old Style", Palatino, Georgia, serif;   /* a calligraphic book face: old sea charts and myth, not a stock UI serif */
   --bg: #eef0ec;
   --surface: #ffffff;
   --surface-2: #f5f6f3;
@@ -446,7 +446,7 @@ ol.wiz > li[data-state="todo"] { border-style: dashed; }
 /* brain helm: the highlighted course is the one a focus command takes */
 .mind-hud .helm { display: flex; gap: 4px; }
 .mind-hud .helm span { padding: 4px 9px; border-radius: 8px; font: 600 12.5px var(--font-sans); color: rgba(255, 255, 255, .55); border: 1px solid rgba(255, 255, 255, .14); transition: background .25s, color .25s; }
-.mind-hud .helm span.on { background: #ffc46b; color: #1a1408; border-color: #ffc46b; }
+.mind-hud .helm span.on { background: linear-gradient(90deg, #ffc46b var(--charge, 0%), rgba(255, 196, 107, .38) var(--charge, 0%)); color: #1a1408; border-color: #ffc46b; }
 /* stage: name, calm meter and a breathing dot live in the one bottom bar (nothing over the middle of the view) */
 .mind-hud .stage-name { font: 600 13px var(--font-sans); color: #ffd58a; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 260px; }
 .mind-hud .stage-meter { width: 140px; height: 6px; border-radius: 3px; background: rgba(255, 255, 255, .18); overflow: hidden; flex: none; }
@@ -545,7 +545,23 @@ body.voyage .voy-start[hidden] { display: none; }
 @media (max-width: 700px) {
   body.voyage .voy-start { background: linear-gradient(0deg, rgba(5, 8, 12, .9) 30%, rgba(5, 8, 12, .4) 100%); align-items: end; }
   .voy-start-inner { padding: 0 22px 40px; }
-  body.voyage .stage-tools { flex-wrap: wrap; justify-content: flex-end; max-width: 60%; }
+  /* phones: the controls are one quiet row under the title, scrolling sideways if needed, so nothing covers the chart */
+  body.voyage .voy-brand { left: 14px; top: calc(10px + env(safe-area-inset-top, 0px)); gap: 10px; }
+  body.voyage .voy-mark { font-size: 16px; }
+  body.voyage .voy-sea { font-size: 12px; }
+  body.voyage .stage-tools { flex-direction: row; flex-wrap: nowrap; align-items: center; left: 10px; right: 10px; max-width: none;
+    top: calc(42px + env(safe-area-inset-top, 0px)); gap: 6px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch;
+    padding: 2px 4px; mask-image: linear-gradient(90deg, #000 88%, transparent); -webkit-mask-image: linear-gradient(90deg, #000 88%, transparent); }
+  body.voyage .stage-tools::-webkit-scrollbar { display: none; }
+  body.voyage .stage-tools .btn { flex: none; padding: 7px 12px; font-size: 12.5px; min-height: 34px; }
+  body.voyage .stage-tools .btn[hidden] { display: none; }
+  body.voyage .world-map { top: calc(86px + env(safe-area-inset-top, 0px)) !important; right: 12px !important; width: 76px !important; height: 76px !important; }
+  body.voyage .base-card { left: 12px; right: 12px; width: auto; bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  /* phones: the discovery card sits under the chart instead of over the title, and the focus bar spans the width with its hint on its own line */
+  .world-toast { top: calc(172px + env(safe-area-inset-top, 0px)) !important; max-width: calc(100% - 24px) !important; width: max-content; }
+  .mind-hud.task { left: 12px; right: 12px; transform: none; max-width: none; flex-wrap: wrap; justify-content: center; row-gap: 6px; bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }
+  .mind-hud.task .mind-bar { flex: 1 1 140px; width: auto; }
+  .mind-hud.task .mind-hint { flex: 1 1 100%; text-align: center; font-size: 15px; }
 }
 
 /* landmark card: tap a monument to read what it is and where that comes from */
@@ -586,3 +602,108 @@ body.phone-stereo .stage::after { display: none !important; }
 /* the sea's name opens its story */
 button.voy-sea { pointer-events: auto; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-shadow: inherit; }
 button.voy-sea:hover, button.voy-sea:focus-visible { text-decoration: underline; text-underline-offset: 3px; }
+
+/* start screen, Dec 24: lighter scrim so the sea shows, safe areas, no key hints on touch, brand hidden behind it */
+body.voyage .stage:has(.voy-start:not([hidden])) .voy-brand,
+body.voyage .stage:has(.voy-start:not([hidden]))::before { visibility: hidden; }
+body.voyage .voy-start { overflow-y: auto; -webkit-overflow-scrolling: touch;
+  background: linear-gradient(90deg, rgba(5, 8, 12, .72) 0%, rgba(5, 8, 12, .42) 40%, rgba(5, 8, 12, 0) 70%); }
+.voy-start-inner { padding-top: max(28px, env(safe-area-inset-top)); padding-bottom: max(28px, env(safe-area-inset-bottom)); }
+.voy-title { text-wrap: balance; }
+.voy-btn.ghost { border-color: transparent; padding-left: 6px; padding-right: 6px; text-decoration: underline; text-underline-offset: 4px;
+  text-decoration-color: rgba(244, 241, 234, .4); }
+.voy-btn.ghost:hover { background: none; text-decoration-color: #ffd58a; }
+@media (hover: none), (pointer: coarse) { .voy-keys .keys-only { display: none; } }
+.voy-title, .voy-lede, .voy-keys, .voy-foot, .voy-home { text-shadow: 0 1px 14px rgba(0, 0, 0, .45); }
+@media (max-width: 700px) {
+  body.voyage .voy-start { align-items: end;
+    background: linear-gradient(0deg, rgba(5, 8, 12, .88) 0%, rgba(5, 8, 12, .7) 34%, rgba(5, 8, 12, .15) 62%, rgba(5, 8, 12, 0) 100%); }
+  .voy-start-inner { gap: 14px; padding: 0 22px max(30px, calc(env(safe-area-inset-bottom) + 18px)); }
+  .voy-kicker { font-size: 10.5px; }
+  .voy-title { font-size: clamp(30px, 9vw, 40px); line-height: 1.05; }
+  .voy-lede { font-size: 15.5px; line-height: 1.5; }
+  .voy-actions { gap: 8px; }
+  .voy-actions .voy-btn:not(.ghost) { flex: 1 1 100%; text-align: center; padding: 14px 20px; font-size: 15.5px; }
+  .voy-actions .voy-btn.ghost { margin: 0 auto; font-size: 14px; }
+  .voy-keys { font-size: 12px; gap: 6px 14px; }
+  .voy-home { font-size: 12.5px; margin-top: 2px; }
+  .voy-foot { font-size: 11.5px; margin-top: 2px; }
+}
+/* phone top bar, Dec 24: one tidy row, safe area on top, status as small dots */
+@media (max-width: 700px) {
+  .topbar { align-items: center; padding-top: max(8px, env(safe-area-inset-top, 0px)); padding-bottom: 8px; gap: 8px; }
+  .status { flex-wrap: nowrap; min-width: 0; overflow: hidden; gap: 6px; }
+  .pill { font-size: 12px; padding: 4px 9px 4px 8px; white-space: nowrap; max-width: 44vw; overflow: hidden; text-overflow: ellipsis; }
+  #stCalib { display: none; }
+  #welcomeBtn { display: none; }
+  .top-actions { flex: none; gap: 6px; }
+  .top-actions .btn.small { padding: 7px 14px; font-size: 13.5px; }
+  .top-actions .icon-btn { width: 36px; height: 36px; }
+}
+.voy-sibling a { color: #ffd58a; text-underline-offset: 3px; }
+.voy-foot a { color: inherit; text-underline-offset: 3px; }
+
+/* Voyage is the immersive version: on phones the sea gets the whole screen and the controls fold into one small button */
+.voy-menu { display: none; }
+@media (max-width: 700px) {
+  body.voyage .voy-menu { display: grid; place-items: center; position: absolute; z-index: 4; right: 12px; top: calc(6px + env(safe-area-inset-top, 0px));
+    width: 40px; height: 40px; border-radius: 50%; border: 1px solid rgba(255, 255, 255, .28); background: rgba(8, 11, 15, .42); color: #f4f1ea;
+    font: 400 22px/1 var(--font-sans); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); cursor: pointer; }
+  body.voyage .voy-menu:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
+  body.voyage.tools-open .voy-menu { background: rgba(255, 213, 138, .92); color: #17130b; }
+  body.voyage:not(.tools-open) .stage-tools { display: none; }
+  body.voyage .stage:has(.voy-start:not([hidden])) .voy-menu, body.phone-stereo .voy-menu { visibility: hidden; }
+  body.voyage .world-map { top: calc(54px + env(safe-area-inset-top, 0px)) !important; }
+  body.voyage.tools-open .world-map { top: calc(92px + env(safe-area-inset-top, 0px)) !important; }
+}
+
+/* Immersion: once the screen is left alone, everything but the sea fades back. A soft vignette
+   frames the view like a lens, drawn by CSS so it costs the GPU nothing. */
+.viewport::after { content: ""; position: absolute; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 90% at 50% 45%, transparent 55%, rgba(4, 10, 18, .38) 100%); }
+body.voyage.ui-idle:not(.tools-open) .voy-brand { opacity: 0; transition: opacity 1.2s ease 1s; }
+body.voyage.ui-idle:not(.tools-open) .voy-menu { opacity: .28; transition: opacity 1.2s ease 1s; }
+body.voyage.ui-idle .world-map { opacity: .22; }
+.voy-menu { transition: opacity .3s; }
+
+/* Audit fixes, Dec 25: every line on the start screen reads against bright sky, no text under 13 px,
+   thumb-sized checkboxes and links */
+.voy-kicker { letter-spacing: .02em; text-transform: none; font: 600 14px var(--font-sans); }
+.voy-lede { color: rgba(244, 241, 234, .95); }
+.voy-foot { color: rgba(244, 241, 234, .78); }
+.voy-foot a, .voy-sibling a { display: inline-block; padding: 6px 0; margin: -6px 0; }
+#voySteady, .lab input[type=checkbox], #worldExplore, #worldMind, #perfMode { width: 24px; height: 24px; flex: none; accent-color: #ffd58a; }
+.chip { font-size: 13px; }
+@media (max-width: 700px) {
+  body.voyage .voy-start { background: linear-gradient(0deg, rgba(5, 9, 14, .92) 0%, rgba(5, 9, 14, .8) 45%, rgba(5, 9, 14, .55) 75%, rgba(5, 9, 14, .3) 100%); }
+  .voy-kicker { font-size: 13.5px; }
+  .voy-keys { font-size: 13.5px; }
+  .voy-foot { font-size: 13.5px; line-height: 1.45; }
+  .voy-sea { font-size: 13px !important; }
+}
+@media (max-width: 900px) { .tabbar { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 1fr; } }
+.base-card .fit-chips .chip { font-size: 13px; padding: 3px 9px; }
+.voy-keys kbd { font-size: 13px; }
+#voySea { padding: 6px 0; display: inline-block; }
+.source-grid { grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); }
+.cards > *, .card-opt, .field { min-width: 0; }
+.field input, .field select { width: 100%; min-width: 0; box-sizing: border-box; }
+input[type=checkbox] { width: 22px; height: 22px; flex: none; }
+.row > * { min-width: 0; } input[type=file] { max-width: 100%; min-width: 0; font-size: 14px; }
+/* Start screen: buttons cut like chart labels rather than stock pills; the steady-control box drawn to match */
+.voy-actions .voy-btn:not(.ghost) { border-radius: 10px; font-family: var(--font-display); font-weight: 700; font-size: 20px; letter-spacing: .01em; }
+#voySteady { appearance: none; -webkit-appearance: none; width: 24px; height: 24px; border: 2px solid rgba(244, 241, 234, .65); border-radius: 6px; background: rgba(5, 9, 14, .3); cursor: pointer; }
+#voySteady:checked { background: #ffd58a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='%23161208' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px no-repeat; border-color: #ffd58a; }
+#voySteady:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
+#voySteady:checked { background: #ffd58a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='%23161208' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px no-repeat; border-color: #ffd58a; }
+#voySteady:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
+
+/* Phones and tablets: a backdrop blur over the moving 3D sea is redrawn every frame and is one of the
+   costliest things Safari does, so touch screens get the same panels with a slightly darker fill instead. */
+@media (pointer: coarse) {
+  .readout, .stage-tools .btn, .base-card, .demo-caption, .mind-hud, .logbook, .myth-card, body.voyage .voy-menu {
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  }
+  .stage-tools .btn, .mind-hud, body.voyage .voy-menu { background: rgba(10, 13, 18, .8); }
+  .myth-card { background: rgba(9, 12, 17, .9); }
+}

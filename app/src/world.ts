@@ -49,11 +49,31 @@ float fbm4(vec2 p) { float s = 0.0, a = 0.5; for (int i = 0; i < 4; i++) { s += 
 vec3 aces(vec3 x) { return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0); }
 uniform float uNatural;
 // natural style: aerial perspective (fog brightens toward the sun) and less fog high up
+uniform float uMist, uMistT;   // low drifting sea mist on some calm stretches (0 = none)
 vec3 airColor(vec3 wp, vec3 fogCol, vec3 sunDir, vec3 sunCol) {
   vec3 vd = normalize(wp - cameraPosition);
-  return fogCol + sunCol * 0.35 * pow(max(dot(vd, sunDir), 0.0), 6.0);
+  float sd = max(dot(vd, sunDir), 0.0);
+  return fogCol + sunCol * (0.35 * pow(sd, 6.0) + uMist * 0.45 * pow(sd, 3.0));
 }
-float airF(vec3 wp) { float f = fogF(wp); return f * mix(1.0, exp(-max(wp.y, 0.0) * 0.015), 0.6); }
+float mistF(vec3 wp) {
+  if (uMist < 0.01) return 0.0;
+  float d = length(wp - cameraPosition);
+  float h = exp(-max(wp.y - 0.5, 0.0) * 0.22);                     // hugs the water and the low land
+  float drift = fbm3(wp.xz * 0.018 + vec2(uMistT, uMistT * 0.6));  // thicker and thinner banks
+  return uMist * h * (1.0 - exp(-d * 0.018)) * (0.45 + 0.75 * drift);
+}
+float airF(vec3 wp) { float f = fogF(wp); return clamp(f * mix(1.0, exp(-max(wp.y, 0.0) * 0.015), 0.6) + mistF(wp), 0.0, 1.0); }
+// light focused by the waves: a cheap three-step warped pattern (bright thin lines)
+float caustic(vec2 p, float t) {
+  vec2 q = p; float c = 1.0;
+  for (int i = 0; i < 3; i++) {
+    float ti = t * (1.0 - 3.5 / float(i + 1));
+    q = p + vec2(cos(ti - q.x) + sin(ti + q.y), sin(ti - q.y) + cos(ti + q.x));
+    c += 1.0 / length(vec2(p.x / (sin(q.x + ti) / 0.005), p.y / (cos(q.y + ti) / 0.005)));
+  }
+  c = 1.17 - pow(c / 3.0, 1.4);
+  return clamp(pow(abs(c), 8.0), 0.0, 1.0);
+}
 `;
 const CHUNK_VS = /* glsl */`
 attribute vec3 aColor; attribute vec2 aExtra; attribute vec2 aUv;
@@ -95,7 +115,7 @@ void main() {
 }`;
 const CHUNK_FS = /* glsl */`
 uniform vec3 uSunDir, uSunColor, uAmbSky, uAmbGround, uAccent;
-uniform float uGlow, uBloom, uBlock, uToon, uNeon, uSnow, uWaterY;
+uniform float uGlow, uBloom, uBlock, uToon, uNeon, uSnow, uWaterY, uTime, uCloud, uCloudT;
 uniform sampler2D tGrass, tGrassN, tRock, tRockN, tDirt, tSand, tBark, tLeaves;
 varying vec3 vColor; varying vec3 vNormal; varying vec3 vWorld; varying float vKind; varying float vLift; varying vec2 vUv;
 varying float vM1;
@@ -112,6 +132,7 @@ vec3 naturalShade(vec3 n, float kind, out float alpha) {
   alpha = 1.0;
   vec3 base = vColor;
   vec2 q = vWorld.xz;
+  float rough = 0.85, cav = 1.0;   // roughness and cavity occlusion, set per surface below
   if (kind == 0.0) {
     // ground from photographs: grass, dry dirt patches, sand by the water, rock on slopes, snow on peaks;
     // the theme's palette (vColor) tints the grass so every world keeps its own colours
@@ -133,6 +154,12 @@ vec3 naturalShade(vec3 n, float kind, out float alpha) {
       tn = mix(tn, nrm2(tRockN, rq, 0.11), wr);
     }
     n = normalize(n + vec3(tn.x, 0.0, tn.y) * mix(0.35, 0.8, wr));
+    // roughness map: grass and dirt matte, rock satin, sand by the water wet and glossy
+    float wet = 1.0 - smoothstep(uWaterY + 0.05, uWaterY + 0.9, vWorld.y);
+    rough = mix(mix(0.95, 0.62, wr), 0.22, wet * (1.0 - wr)) * (0.9 + 0.2 * m2);
+    base *= 1.0 - 0.35 * wet;       // wet ground is darker
+    // ambient occlusion: crevices of the normal map, folds of steep ground, shade of the noise field
+    cav = mix(0.62, 1.0, clamp(1.0 - length(tn.xy) * 0.9, 0.0, 1.0)) * mix(0.82, 1.0, m1) * (1.0 - 0.18 * smoothstep(0.25, 0.6, slope));
     float snow = smoothstep(uSnow - 1.5, uSnow + 1.5, vWorld.y + (m1 - 0.5) * 4.0) * smoothstep(0.55, 0.25, slope);
     base = mix(base, vec3(0.82, 0.85, 0.9), snow);
     base *= 0.85 + 0.3 * m1;
@@ -144,7 +171,7 @@ vec3 naturalShade(vec3 n, float kind, out float alpha) {
     #ifdef CUTOUT
     if (lf.a < 0.12) discard;
     #endif
-    alpha = smoothstep(0.2, 0.6, lf.a);
+    alpha = smoothstep(0.2, 0.6, lf.a); rough = 0.6;
     base = vColor / max(lum(vColor), 0.02) * lum(lf.rgb) * 0.5;
   } else if (kind == 1.0) {                    // inner crown volume and conifer needles
     vec3 w = vWorld * 3.3;
@@ -158,17 +185,35 @@ vec3 naturalShade(vec3 n, float kind, out float alpha) {
     vec3 an = abs(n);
     vec3 r = texture2D(tRock, vWorld.zy * 0.35).rgb * an.x + texture2D(tRock, vWorld.xz * 0.35).rgb * an.y + texture2D(tRock, vWorld.xy * 0.35).rgb * an.z;
     base = r / (an.x + an.y + an.z) * (vColor / max(lum(vColor), 0.02)) * 1.05;
+    rough = 0.55; cav = mix(0.7, 1.0, smoothstep(0.15, 0.6, lum(r)));
   } else {
     base *= 0.9 + 0.2 * vn(vWorld.xz * 2.7 + vWorld.y * 1.3);
   }
   float ndl = dot(n, uSunDir);
-  float diff = kind == 6.0 ? clamp(ndl * 0.6 + 0.4, 0.0, 1.0) : max(ndl, 0.0);
+  bool foliage = kind == 5.0 || kind == 1.0 || kind == 6.0;
+  // soft terminator; foliage wraps light round its edge (scattering inside the leaf)
+  float diff = foliage ? clamp((ndl + 0.5) / 1.5, 0.0, 1.0) : smoothstep(-0.08, 0.35, ndl) * max(ndl + 0.08, 0.0);
+  // soft directional shadows of the drifting clouds, cast along the sun
+  vec2 cp = vWorld.xz - uSunDir.xz / max(uSunDir.y, 0.25) * 25.0;
+  float cloudShade = 1.0 - 0.65 * clamp(uCloud * 1.4, 0.0, 1.0) * smoothstep(0.42, 0.72, fbm3(cp * 0.011 + vec2(uCloudT * 9.0, uCloudT * 4.0)));
   vec3 amb = mix(uAmbGround, uAmbSky, n.y * 0.5 + 0.5);
-  float ao = kind == 0.0 ? 1.0 : mix(0.55, 1.0, clamp(vLift / 3.0, 0.0, 1.0));
-  vec3 col = base * (amb * ao + uSunColor * diff * 1.15);
-  if (kind == 5.0 || kind == 1.0 || kind == 6.0) {   // light through leaves and blades when looking toward the sun
-    vec3 vd = normalize(vWorld - cameraPosition);
-    col += base * uSunColor * 0.6 * pow(max(dot(vd, uSunDir), 0.0), 4.0);
+  float ao = (kind == 0.0 ? 1.0 : mix(0.55, 1.0, clamp(vLift / 3.0, 0.0, 1.0))) * cav;
+  vec3 col = base * (amb * ao + uSunColor * diff * 1.15 * cloudShade);
+  vec3 vd = normalize(vWorld - cameraPosition), V = -vd;
+  // specular from the roughness map (normalised Blinn-Phong with Schlick fresnel)
+  vec3 hv = normalize(uSunDir + V);
+  float shin = mix(180.0, 6.0, rough);
+  float fr = 0.04 + 0.96 * pow(1.0 - max(dot(hv, V), 0.0), 5.0);
+  col += uSunColor * cloudShade * fr * (shin + 2.0) / 8.0 * pow(max(dot(n, hv), 0.0), shin) * max(ndl, 0.0) * (1.0 - rough) * 0.6;
+  if (foliage) col += base * vec3(1.0, 0.95, 0.7) * uSunColor * 0.75 * pow(max(dot(vd, uSunDir), 0.0), 4.0);   // subsurface: sun through leaves
+  // fresnel rim light: edges catch the sky, and the sun when it is behind them
+  float rim = pow(1.0 - max(dot(n, V), 0.0), 4.0);
+  col += rim * ao * (uAmbSky * 0.25 + uSunColor * 0.45 * pow(max(dot(vd, uSunDir), 0.0), 2.0)) * base / max(lum(base), 0.15) * 0.5;
+  // caustics: light thrown off the waves dances on the wet shore just above the water
+  float above = vWorld.y - uWaterY;
+  if (kind == 0.0 && above > -0.2 && above < 1.6) {
+    float cz = caustic(q * 0.55, uTime * 0.6) * (1.0 - smoothstep(0.0, 1.6, above)) * smoothstep(-0.2, 0.05, above);
+    col += uSunColor * cloudShade * cz * 0.55;
   }
   return col;
 }
@@ -219,32 +264,60 @@ void main() { vec4 w = modelMatrix * vec4(position, 1.0); vWorld = w.xyz; gl_Pos
 const WATER_FS = /* glsl */`
 uniform vec3 uWater, uSky, uSunDir, uSunColor, uAccent;
 uniform float uFoam;
-uniform float uWaterTime, uWave, uNeon;
+uniform float uWaterTime, uWave, uNeon, uSkyOn, uSkyRot, uSkyMix;
+uniform sampler2D tSky;
 varying vec3 vWorld;
 ${GRADE}
 uniform vec3 uTop, uHorizon;
 void main() {
   vec2 p = vWorld.xz; float t = uWaterTime;
   if (uNatural > 0.5) {
-    vec2 d = vec2(0.0);
+    vec2 d = vec2(0.0); float hgt = 0.0;
     float dist = length(vWorld - cameraPosition);
-    for (int i = 0; i < 4; i++) {               // sum of travelling waves in four directions, longest first
-      float fi = float(i), a = fi * 2.39996 + 0.4, k = 0.18 * pow(1.7, fi), amp = 0.5 / pow(1.9, fi);
+    // ten travelling waves at golden-angle headings, longest first: smooth slopes with no grid pattern.
+    // Each wave fades out once it is smaller than a few pixels at this distance, so the far sea does not shimmer.
+    for (int i = 0; i < 10; i++) {
+      float fi = float(i), a = fi * 2.39996 + 0.4, k = 0.16 * pow(1.45, fi), amp = 1.5 / pow(1.5, fi);
+      amp *= 1.0 - smoothstep(0.25, 1.0, k * dist * 0.026);
+      if (amp < 0.002) break;
       vec2 dir = vec2(cos(a), sin(a));
-      d += dir * cos(dot(dir, p) * k + t * (1.2 + 0.35 * fi)) * k * amp;
+      float ph = dot(dir, p) * k + t * sqrt(9.8 * k) * 0.55 + fi * 1.7;
+      d += dir * cos(ph) * k * amp; hgt += sin(ph) * amp;
     }
-    d += (vec2(vn(p * 1.7 + t * 0.6), vn(p * 1.7 - t * 0.5 + 9.0)) - 0.5) * 0.35;
-    d *= 1.0 - 0.85 * smoothstep(40.0, 320.0, dist);   // calm the far sea: small ripples there only shimmer (aliasing)
+    vec2 q = mat2(0.8, -0.6, 0.6, 0.8) * p;       // a rotated, slow breakup so long rows of waves never line up
+    d += (vec2(vn(q * 0.9 + t * 0.25), vn(q * 0.9 - t * 0.21 + 9.0)) - 0.5) * 0.2 * (1.0 - smoothstep(50.0, 220.0, dist));
+    float near = 1.0 - smoothstep(6.0, 55.0, dist);   // wind ripples close to the ship, on rotated grids so no squares show
+    if (near > 0.0) {
+      vec2 q2 = mat2(0.6, 0.8, -0.8, 0.6) * p;
+      d += (vec2(vn(q * 3.3 + t * 0.9), vn(q * 3.3 - t * 0.8 + 3.0)) - 0.5) * 0.22 * near;
+      d += (vec2(vn(q2 * 7.9 - t * 1.4), vn(q2 * 7.9 + t * 1.2 + 5.0)) - 0.5) * 0.12 * near;
+    }
     vec3 n = normalize(vec3(-d.x * uWave, 1.0, -d.y * uWave));
     vec3 v = normalize(cameraPosition - vWorld);
-    vec3 r = reflect(-v, n);
+    vec3 r = reflect(-v, n); r.y = abs(r.y);
+    // Fresnel from a calmer normal: real water at a steep angle shows its own colour, not white sky in every
+    // ripple, so the reflection builds toward the horizon instead of in blotches under the bow
+    vec3 nf = normalize(vec3(-d.x * uWave * 0.45, 1.0, -d.y * uWave * 0.45));
     vec3 refl = mix(mix(uHorizon, uTop, 0.45), uTop, pow(clamp(r.y, 0.0, 1.0), 0.5));
-    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
-    float spec = pow(max(dot(r, uSunDir), 0.0), 220.0) * 3.0 + pow(max(dot(r, uSunDir), 0.0), 24.0) * 0.12;
-    vec3 col = mix(uWater * 0.22, refl, fres) + uSunColor * spec;
+    if (uSkyOn > 0.5) {                            // the sea mirrors the real sky photo (clouds included), softly blurred
+      float u = fract(atan(r.z, r.x) / 6.2831853 + 0.5 + uSkyRot);
+      float vv = clamp(asin(clamp(r.y, 0.0, 1.0)) / 1.5707963, 0.004, 0.996);
+      vec3 photo = textureLod(tSky, vec2(u, vv), 2.2 + 3.3 * smoothstep(25.0, 260.0, dist)).rgb;   // rippled water blurs the clouds
+      if (uSkyMix > 0.001) photo = mix(photo, refl * (0.45 + 1.1 * dot(photo, vec3(0.2126, 0.7152, 0.0722))), uSkyMix);
+      refl = mix(refl, photo, smoothstep(0.01, 0.08, r.y));
+    }
+    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(nf, v), 0.0), 5.0);
+    refl *= 0.9;                                   // a rough sea reflects a little less than a mirror
+    float sr = max(dot(r, uSunDir), 0.0);
+    float spec = pow(sr, 400.0) * 5.0 + pow(sr, 60.0) * 0.35 + pow(sr, 8.0) * 0.05;   // sharp glints on a soft glitter path
+    vec3 deep = uWater * 0.3, shallow = uWater * vec3(0.55, 1.05, 1.0) * 0.9;
+    // light through the wave tops: crests facing away from the sun glow teal (subsurface scattering)
+    float sss = pow(max(dot(-v, uSunDir) * 0.5 + 0.5, 0.0), 3.0) * clamp(hgt * 0.35 + 0.35, 0.0, 1.0);
+    vec3 body = mix(deep, shallow, sss * (0.35 + 0.65 * (1.0 - n.y) * 6.0) * 0.6) * (0.6 + 0.4 * max(uSunDir.y, 0.0));
+    vec3 col = mix(body, refl, fres) + uSunColor * spec;
     if (uFoam > 0.01) {
-      float crest = smoothstep(0.62, 0.9, vn(p * 0.9 + vec2(t * 0.7, -t * 0.4)) * 0.6 + length(d) * 0.9);
-      col += vec3(0.85) * crest * uFoam * 0.35 * (1.0 - fres);
+      float crest = smoothstep(0.55, 0.95, hgt * 0.28 + vn(q * 0.7 + vec2(t * 0.5, -t * 0.3)) * 0.55);
+      col += vec3(0.88) * crest * uFoam * 0.42 * (1.0 - fres);
     }      // whitecaps: stormy (aroused, unpleasant) seas
     col = mix(col, airColor(vWorld, uFogColor, uSunDir, uSunColor), airF(vWorld));
     gl_FragColor = vec4(aces(grade(col) * 1.05), 1.0);
@@ -466,6 +539,40 @@ function blankTexture(): THREE.Texture {
 }
 /** Ship planking, drawn once: 6 planks per world unit with staggered butt joints, caulked seams and grain.
  * Shape and extrude UVs are in world units, so one repeat is one unit of deck or hull. Null outside a browser. */
+/** A lofted wooden hull: stations from stern to stem, each a curved section from the keel up to the sheer line,
+ * with deadrise (a V bottom), flare and a sheer that rises toward bow and stern, closed by a transom. The plan view
+ * follows `halfBreadth`, so the deck outline sits inside it. UVs run along the planks for the plank texture. */
+function loftedHull(halfBreadth: (x: number) => number, x0: number, x1: number, stations = 34, ring = 12): THREE.BufferGeometry {
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  const sheer = (x: number) => { const u = (x - x0) / (x1 - x0); return 0.52 + 0.36 * Math.pow(Math.max(0, u - 0.55) / 0.45, 2) + 0.2 * Math.pow(Math.max(0, 0.25 - u) / 0.25, 2); };
+  const keel = (x: number) => { const u = (x - x0) / (x1 - x0); return -1.0 + 0.55 * Math.pow(Math.max(0, u - 0.8) / 0.2, 1.6) + 0.25 * Math.pow(Math.max(0, 0.08 - u) / 0.08, 1.4); };
+  const cols = ring * 2 + 1;   // port sheer -> keel -> starboard sheer
+  for (let i = 0; i <= stations; i++) {
+    const x = x0 + (x1 - x0) * i / stations, b = Math.max(0.02, halfBreadth(x)), top = sheer(x), bot = keel(x);
+    for (let j = 0; j < cols; j++) {
+      const side = j < ring ? -1 : 1, t = Math.abs(j - ring) / ring;      // t: 0 at the keel, 1 at the sheer
+      const y = bot + (top - bot) * (0.12 + 0.88 * Math.pow(t, 0.85)) * (t > 0 ? 1 : 0) + (t === 0 ? 0 : 0);
+      const w = b * (Math.pow(Math.sin(t * Math.PI / 2), 0.55) * (1 - 0.04 * Math.max(0, t - 0.85) / 0.15));   // round bilge, a little tumblehome
+      pos.push(x, t === 0 ? bot : y, side * w);
+      uv.push((x - x0) / 1.6, t * 1.3);
+    }
+  }
+  for (let i = 0; i < stations; i++) for (let j = 0; j < cols - 1; j++) {
+    const a = i * cols + j, b2 = a + cols;
+    idx.push(a, b2, a + 1, a + 1, b2, b2 + 1);
+  }
+  const base = pos.length / 3;   // transom: fan from the stern section's centre
+  const cx = x0, cy = (sheer(x0) + keel(x0)) / 2;
+  pos.push(cx, cy, 0); uv.push(0, 0.6);
+  for (let j = 0; j < cols - 1; j++) idx.push(base, j + 1, j);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
 function plankTexture(): THREE.Texture | null {
   if (typeof document === "undefined") return null;
   const N = 256, P = 6, c = document.createElement("canvas");
@@ -498,12 +605,29 @@ function plankTexture(): THREE.Texture | null {
 }
 /** Weathered sea-rock geometry: a subdivided icosahedron with smooth noise displacement (shared positions move
  * together, so no cracks), coloured dark and wet with algae below the waterline, lighter and dry above. */
+/** Welds the duplicated corners of a non-indexed geometry so displacement moves them together (no cracks). */
+function mergeVerticesLite(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const p = g.attributes.position as THREE.BufferAttribute, uv = g.attributes.uv as THREE.BufferAttribute;
+  const key = new Map<string, number>(), pos: number[] = [], uvs: number[] = [], idx: number[] = [];
+  for (let i = 0; i < p.count; i++) {
+    const k = `${p.getX(i).toFixed(4)},${p.getY(i).toFixed(4)},${p.getZ(i).toFixed(4)}`;
+    let j = key.get(k);
+    if (j === undefined) { j = pos.length / 3; key.set(k, j); pos.push(p.getX(i), p.getY(i), p.getZ(i)); uvs.push(uv.getX(i), uv.getY(i)); }
+    idx.push(j);
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  out.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+  out.setIndex(idx);
+  return out;
+}
 function rockGeometry(): THREE.BufferGeometry {
-  const geo = new THREE.IcosahedronGeometry(1, 2);
+  const geo = mergeVerticesLite(new THREE.IcosahedronGeometry(1, 4));
   const p = geo.attributes.position as THREE.BufferAttribute, col = new Float32Array(p.count * 3);
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const r = 1 + 0.16 * Math.sin(3.1 * x + 1.7 * y) * Math.cos(2.3 * z + 0.4) + 0.08 * Math.sin(7.3 * x - 5.1 * z + 2.1 * y) + 0.05 * Math.cos(11 * y + 3 * x);
+    const r = 1 + 0.16 * Math.sin(3.1 * x + 1.7 * y) * Math.cos(2.3 * z + 0.4) + 0.08 * Math.sin(7.3 * x - 5.1 * z + 2.1 * y) + 0.05 * Math.cos(11 * y + 3 * x)
+      + 0.025 * Math.sin(23 * x + 17 * z) * Math.cos(19 * y - 7 * x) + 0.012 * Math.sin(41 * y + 37 * z);   // finer weathering
     p.setXYZ(i, x * r, y * r * (y > 0.55 ? 0.9 : 1), z * r);
     const yy = y * r, n = 0.5 + 0.5 * Math.sin(9 * x + 4 * z + 6 * y);
     const wet = clamp((0.05 - yy) / 0.5, 0, 1), dry = clamp((yy + 0.1) / 1.0, 0, 1);
@@ -599,7 +723,7 @@ export class World {
     uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() }, uNight: { value: 0 },
     uNatural: { value: 1 }, uSnow: { value: 1e4 }, uCloud: { value: 0.3 }, uCloudT: { value: 0 }, uStorm: { value: 0 },
     uSkyRot: { value: 0 }, uSkyOn: { value: 0 }, uSkyMix: { value: 0 }, uMoonOn: { value: 0 }, uMoonDir: { value: MOON_DIR.clone() },
-    uMetT: { value: -1 }, uMetA: { value: new THREE.Vector3(0, 1, 0) }, uMetB: { value: new THREE.Vector3(0, 1, 0) }, uWaterY: { value: 0 }, uFoam: { value: 0 }, uFar: { value: 60 }, uSink: { value: 0 }, uEmerge: { value: 1 },
+    uMetT: { value: -1 }, uMetA: { value: new THREE.Vector3(0, 1, 0) }, uMetB: { value: new THREE.Vector3(0, 1, 0) }, uWaterY: { value: 0 }, uMist: { value: 0 }, uMistT: { value: 0 }, uFoam: { value: 0 }, uFar: { value: 60 }, uSink: { value: 0 }, uEmerge: { value: 1 },
     tGrass: { value: blankTexture() }, tGrassN: { value: flatNormal() }, tRock: { value: blankTexture() }, tRockN: { value: flatNormal() },
     tDirt: { value: blankTexture() }, tSand: { value: blankTexture() }, tBark: { value: blankTexture() }, tLeaves: { value: blankTexture() },
     tSky: { value: blankTexture() },
@@ -713,13 +837,16 @@ export class World {
 
   init(): boolean {
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: (window.devicePixelRatio || 1) < 1.5, powerPreference: "high-performance" });
+      this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
     } catch {
       return false;
     }
     // with multisampling (4 samples a pixel) native resolution is already smooth; supersampling on top of it cost
     // ~1.6x the pixels for little gain. Without multisampling (high-DPI screens) allow a little more.
-    this.baseMaxPR = this.renderer.getContext().getContextAttributes()?.antialias ? 1 : Math.min(window.devicePixelRatio || 1, 1.25);
+    // High-DPI phones now multisample too (rope, mast and horizon edges were visibly stair-stepped without it), and get
+    // up to 1.5x render scale so the water is not soft; adapt() still drops the scale if frames slow down.
+    const dpr = window.devicePixelRatio || 1, msaa = !!this.renderer.getContext().getContextAttributes()?.antialias;
+    this.baseMaxPR = msaa ? (dpr >= 2 ? 1.5 : 1) : Math.min(dpr, 1.25);
     this.maxPR = this.perf ? Math.min(this.baseMaxPR, 0.75) : this.baseMaxPR;
     this.pr = Math.min(this.maxPR, 1);         // start modest; adapt() raises it when frames are fast
     this.renderer.setPixelRatio(this.pr);
@@ -829,13 +956,18 @@ export class World {
       this.orient = null;
     }
     this.phoneMode = mode;
+    this.phoneQ = null;
+    if (this.camera && this.viewMode === "deck") {   // viewer lenses spread each eye's image wide: a 90° view looks natural
+      this.camera.fov = mode === "stereo" ? 90 : 72;
+      this.camera.updateProjectionMatrix();
+    }
     if (mode === "stereo" && this.ok && !this.vrHud) this.buildVrHud();
     if (this.vrHud && !this.inVR) this.vrHud.mesh.visible = mode === "stereo";   // the deck dashboard, as in a headset
     if (this.renderer && mode !== "stereo") { this.renderer.setScissorTest(false); this.resize(); }
     return null;
   }
   /** Face forward again (the direction the phone points becomes straight ahead). */
-  recentrePhone() { this.orientYaw0 = null; }
+  recentrePhone() { this.orientYaw0 = null; this.phoneQ = null; }
   private static readonly Q_TILT = new THREE.Quaternion(-Math.sqrt(0.5), 0, 0, Math.sqrt(0.5));   // -90° about X: the camera looks out of the back of the phone
   /** Camera orientation from the phone's sensor (the standard device-orientation to camera mapping), with the yaw
    * at the moment phone VR began taken as straight ahead. */
@@ -848,8 +980,12 @@ export class World {
     const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(out), yaw = Math.atan2(-fwd.x, -fwd.z);
     if (this.orientYaw0 === null) this.orientYaw0 = yaw;
     out.premultiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -this.orientYaw0));
+    // light smoothing of sensor jitter: most of each new reading at once, so head turns still feel immediate
+    if (this.phoneQ && this.phoneQ.angleTo(out) < 0.35) out.copy(this.phoneQ.slerp(out, 0.55));
+    this.phoneQ = (this.phoneQ ?? new THREE.Quaternion()).copy(out);
     return true;
   }
+  private phoneQ: THREE.Quaternion | null = null;
 
   // ---------------------------------------------------------------- deck view: first person, 360 degrees, on the ship
   /** "chase" follows the ship from behind and above; "deck" stands you at the bow (the VR rig, on a screen) and you
@@ -932,7 +1068,7 @@ export class World {
     H.t -= dt;
     if (H.t > 0) return;
     H.t = 0.25;
-    const S = this.stageInfo, lan = this.lantern, helm = this.helm;
+    const S = this.stageInfo, lan = this.lantern, helm = this.helm, course = this.helmCourse;
     const title = S ? S.title : this.realm.title;
     const dw = this.dwellProgress, cl = this.clearing;
     const hint = this.aiming ? "Rocks ahead · focus to steer clear"
@@ -941,7 +1077,10 @@ export class World {
       : this.shoreAction === "land" && !lan ? "Land close by · focus to go ashore"
       : S?.phase === "gate" ? "The way is open"
       : S ? (S.breathe ? "Breathe with the swell" : "Settle to leave") : lan?.step === "kindle" ? "Focus to light the lantern"
-      : lan?.step === "send" ? "Relax to send the flame" : helm ? `Helm: ${helm === "ahead" ? "full sail" : helm} · focus to take it` : "";
+      : lan?.step === "send" ? "Relax to send the flame"
+      : course?.turning ? `Focus is turning you to ${course.dir < 0 ? "port" : "starboard"}`
+      : course ? `Holding course to ${course.dir < 0 ? "port" : "starboard"} · ${Math.ceil(course.left)} s`
+      : helm ? `Helm: ${helm === "ahead" ? "full sail" : helm} · focus to take it` : "";
     const key = `${title}|${hint}|${S ? Math.round(S.progress * 50) : -1}|${Math.round((dw ?? cl ?? -1) * 20)}`;
     if (key === H.text) return;
     H.text = key;
@@ -993,6 +1132,7 @@ export class World {
         t.anisotropy = aniso;
         t.needsUpdate = true;
         U[u].value = t;
+        if (this.rockMat && (u === "tRock" || u === "tRockN")) this.updateRockMat();
         this.libraryLoaded++;
       });
     }
@@ -1076,6 +1216,7 @@ export class World {
     this.orb.add(this.halo);
     this.scene.add(this.orb);
     this.buildShip();
+    this.buildCourseArrow();
     this.buildWake();
     this.buildSeaLife();
     this.hemi = new THREE.HemisphereLight(0xffffff, 0x444444, 1);
@@ -1267,18 +1408,65 @@ export class World {
   }
 
   /** The spirit ship: a pointed hull, a mast and a billowing sail; the explorer's light is its masthead lantern. */
+  // ---------------------------------------------------------------- the course you picked, drawn on the water
+  /** A glowing chevron trail on the sea from the bow toward the course focus picked, so you can see your mind
+   * turning the ship (on screen, in a headset and in phone VR alike). Brighter while focus keeps turning it. */
+  private courseArrow: THREE.Group | null = null;
+  private buildCourseArrow() {
+    const g = new THREE.Group(), shape = new THREE.Shape();
+    shape.moveTo(0, 1.1); shape.lineTo(1.3, -0.4); shape.lineTo(0.55, -0.4); shape.lineTo(0, 0.35);
+    shape.lineTo(-0.55, -0.4); shape.lineTo(-1.3, -0.4); shape.closePath();
+    const geo = new THREE.ShapeGeometry(shape).rotateX(-Math.PI / 2);   // lies flat, pointing along -z
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: 0xffc46b, transparent: true, opacity: 0,
+        depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide }));
+      m.renderOrder = 3;
+      g.add(m);
+    }
+    g.visible = false;
+    this.courseArrow = g;
+    this.scene.add(g);
+  }
+  private updateCourseArrow() {
+    const g = this.courseArrow, c = this.helmCourse;
+    if (!g) return;
+    g.visible = !!c && this.mode === "world" && this.shipMode;
+    if (!g.visible || !c) return;
+    const h = this.helmHeading, y = this.terrain.waterY + 0.25, beat = 0.5 + 0.5 * Math.sin(this.time * (c.turning ? 7 : 3));
+    const fade = Math.min(1, c.left / 3);   // fades out over the last 3 s of the hold
+    g.children.forEach((m, i) => {
+      const r = 7 + i * 3.2, bow = 3.4;
+      // chevrons curve from the bow's line toward the new course, the farthest along it
+      const a = this.heading + Math.atan2(Math.sin(h - this.heading), Math.cos(h - this.heading)) * Math.min(1, (i + 1) / 3);
+      m.position.set(this.pos.x + Math.cos(this.heading) * bow + Math.cos(a) * r, y, this.pos.z + Math.sin(this.heading) * bow + Math.sin(a) * r);
+      m.rotation.set(0, -a - Math.PI / 2, 0);
+      const k = 1.6 + i * 0.35;
+      m.scale.set(k, 1, k);
+      ((m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = fade * (c.turning ? 0.55 + 0.35 * beat : 0.35 + 0.15 * beat) * (1 - i * 0.12);
+    });
+  }
+
   private buildShip() {
     const g = new THREE.Group();
     const sh = new THREE.Shape();
     sh.moveTo(-2.5, -0.95); sh.lineTo(1.1, -1.1); sh.quadraticCurveTo(2.6, -0.95, 3.4, 0); sh.quadraticCurveTo(2.6, 0.95, 1.1, 1.1);
     sh.lineTo(-2.5, 0.95); sh.quadraticCurveTo(-2.95, 0, -2.5, -0.95);
-    const hullG = new THREE.ExtrudeGeometry(sh, { depth: 0.9, bevelEnabled: true, bevelThickness: 0.35, bevelSize: 0.3, bevelSegments: 3, curveSegments: 10 });
-    hullG.rotateX(-Math.PI / 2);
-    hullG.translate(0, -0.75, 0);
+    // the hull's plan view comes from the deck outline (plus the planking's thickness), so the two always match
+    const outline = sh.getPoints(60);
+    const halfB = (x: number) => {
+      let best = 0;
+      for (let k = 0; k < outline.length; k++) {
+        const a = outline[k], b = outline[(k + 1) % outline.length];
+        if ((a.x - x) * (b.x - x) <= 0 && a.x !== b.x) best = Math.max(best, Math.abs(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)));
+      }
+      return best + 0.1;
+    };
+    const hullG = loftedHull(halfB, -2.62, 3.42);
     const planks = this.planks = plankTexture();
     const wood = new THREE.MeshLambertMaterial({ color: 0x7a5434, emissive: 0x1e140c });
     const hullWood = new THREE.MeshLambertMaterial({ color: planks ? 0xd9b899 : 0x7a5434, emissive: 0x1e140c, map: planks });
     const hull = new THREE.Mesh(hullG, hullWood);
+    hullWood.side = THREE.DoubleSide;   // the open top shows the inside of the planking from the deck
     const deckG = new THREE.ShapeGeometry(sh, 10);
     deckG.rotateX(-Math.PI / 2);
     deckG.translate(0, 0.17, 0);
@@ -1296,11 +1484,10 @@ export class World {
     sg.rotateY(Math.PI / 2);
     this.sail = new THREE.Mesh(sg, new THREE.MeshLambertMaterial({ color: 0xf3ead6, emissive: 0x3d3a33, side: THREE.DoubleSide }));
     this.sail.position.set(0.45, MAST - 1.85, 0);
-    const bow = new THREE.Mesh(new THREE.ConeGeometry(0.06, 1.6, 6), wood);
-    bow.rotation.z = -Math.PI / 2 - 0.35;
-    bow.position.set(3.6, 0.55, 0);
+    const bow = new THREE.Group();   // the stem post now comes from the lofted hull and the bowsprit below
     // gunwale: a rounded rail along the hull's top edge, so the ship frames the view from the deck
-    const rim = sh.getPoints(24).map(p => new THREE.Vector3(p.x, 0.52, -p.y));
+    const sheerY = (x: number) => { const u = (x + 2.62) / 6.04; return 0.52 + 0.36 * Math.pow(Math.max(0, u - 0.55) / 0.45, 2) + 0.2 * Math.pow(Math.max(0, 0.25 - u) / 0.25, 2); };
+    const rim = sh.getPoints(24).map(p => new THREE.Vector3(p.x * 1.03, sheerY(p.x) + 0.02, -p.y * 1.09));
     const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, true), 120, 0.06, 6, true),
       new THREE.MeshLambertMaterial({ color: 0x4a3322, emissive: 0x120c07 }));
     g.add(hull, deck, rail, mast, spar, this.sail, bow);
@@ -1314,6 +1501,40 @@ export class World {
       line.quaternion.setFromUnitVectors(up, d.normalize());
       g.add(line);
     }
+    // working detail: dark wales along the topsides, a stern rudder, a bowsprit, an aft deckhouse with a door, a
+    // cargo hatch, barrels lashed by the mast, and a coil of rope; all Lambert, a few hundred triangles in all
+    const darkWood = new THREE.MeshLambertMaterial({ color: 0x3b281a, emissive: 0x0d0805 });
+    for (const [lift, out] of [[0.18, 1.0], [0.36, 1.02]] as const) {
+      const pts = sh.getPoints(40).map(p => new THREE.Vector3(p.x * 1.02, sheerY(p.x) - lift, -p.y * out * 1.1));
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 160, 0.045, 5, true), darkWood));
+    }
+    const rudder = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.3, 0.07), darkWood);
+    rudder.position.set(-2.82, -0.25, 0);
+    const tiller = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 1.1, 6), wood);
+    tiller.rotation.z = Math.PI / 2 - 0.12; tiller.position.set(-2.3, 0.86, 0);
+    const sprit = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 2.0, 7), wood);
+    sprit.rotation.z = -Math.PI / 2 + 0.12; sprit.position.set(4.15, 0.98, 0);   // low and nearly level, so it never blocks the view ahead
+    const house = new THREE.Group();
+    const walls = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.62, 1.2), hullWood);
+    walls.position.y = 0.31;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.07, 1.36), darkWood);
+    roof.position.y = 0.65; roof.rotation.z = 0.04;
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.46), darkWood);
+    door.position.set(0.58, 0.25, 0); door.rotation.y = Math.PI / 2;
+    house.add(walls, roof, door);
+    house.position.set(-1.65, 0.17, 0);
+    const hatch = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.12, 0.7), darkWood);
+    hatch.position.set(1.45, 0.23, 0);
+    const barrelG = new THREE.CylinderGeometry(0.17, 0.17, 0.44, 10);
+    { const bp = barrelG.attributes.position as THREE.BufferAttribute;   // bulge the staves
+      for (let i = 0; i < bp.count; i++) { const k = 1 + 0.16 * Math.cos(bp.getY(i) / 0.22 * Math.PI / 2); bp.setX(i, bp.getX(i) * k); bp.setZ(i, bp.getZ(i) * k); }
+      barrelG.computeVertexNormals(); }
+    for (const [x, z] of [[-0.35, 0.62], [-0.35, 0.25], [-0.72, 0.6]]) {
+      const b = new THREE.Mesh(barrelG, wood); b.position.set(x, 0.39, z); g.add(b);
+    }
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.045, 5, 14), rope);
+    coil.rotation.x = Math.PI / 2; coil.position.set(0.9, 0.22, -0.6);
+    g.add(rudder, tiller, sprit, house, hatch, coil);
     // a pennant above the lantern, streaming aft and rippling with the wind (vertices moved in updateShipLook)
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.75, 5), wood);
     pole.position.set(0.3, MAST + 0.55, 0);
@@ -1535,7 +1756,7 @@ export class World {
       const d: Discovery = { name: L.name, kind: L.kind, x: L.x, z: L.z, t: this.time, v: this.cur.v, a: this.cur.a };
       this.found.set(L.key, d);
       this.log.push(d);
-      this.showToast(L.name, this.log.length);
+      this.showToast(L.name, this.log.length, undefined, undefined, L);
       this.addLabel(L);
       this.onDiscover?.(d, this.log.length);
       if (this.goal?.key === L.key) this.goal = null;
@@ -1582,22 +1803,26 @@ export class World {
     this.labels.set(L.key, sp);
   }
 
-  showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap it to read its story`) {
+  showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap here to read its story`, story?: Landmark) {
     if (!this.toast) return;
     this.toast.textContent = "";
+    // a discovery card opens the landmark's story when tapped: far landmarks are hard to hit on a phone
+    this.toastStory = story ?? null;
+    this.toast.style.pointerEvents = story ? "auto" : "none";
+    this.toast.style.cursor = story ? "pointer" : "";
     const a = document.createElement("div");
     a.textContent = kicker;
-    a.style.cssText = "font:600 10px system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#ffd58a";
+    a.style.cssText = "font:600 11px var(--font-sans,system-ui),sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#ffd58a";
     const b = document.createElement("div");
     b.textContent = name;
-    b.style.cssText = "font:600 16px Georgia,'Times New Roman',serif;margin-top:1px";
+    b.style.cssText = "font:700 18px var(--font-display,Georgia),serif;margin-top:1px";
     const c = document.createElement("div");
     c.textContent = sub;
-    c.style.cssText = "font:11px system-ui,sans-serif;opacity:.8;margin-top:1px;max-width:320px";
+    c.style.cssText = "font:13px var(--font-sans,system-ui),sans-serif;opacity:.85;margin-top:2px;max-width:320px";
     this.toast.append(a, b, c);
     this.toast.style.opacity = "1";
     this.toast.style.transform = "translate(-50%, 0)";
-    this.toastTimer = 3;
+    this.toastTimer = story ? 6 : 3;
   }
 
   /** Seabirds circle the explorer: a flock when the state is pleasant, a few when it is not, almost none at night. */
@@ -1949,6 +2174,10 @@ export class World {
     // sky: cloud cover follows unpleasantness, storms need unpleasant + aroused; clouds move with arousal
     U.uCloud.value = clamp(0.22 + 0.55 * m * neg + 0.12 * m * ar * neg, 0, 0.95);
     U.uStorm.value = clamp(m * neg * ar * 1.6, 0, 1);
+    // sea mist rolls in on some calm, clear stretches: low arousal, no storm, waxing and waning over a few minutes
+    const mistWant = clamp((1 - ar) * (1 - U.uStorm.value) * 1.4 - 0.35, 0, 1) * clamp(Math.sin(this.time / 70) * 1.6 - 0.2, 0, 1) * (spec.style === "natural" ? 1 : 0);
+    U.uMist.value += (mistWant * 0.55 - U.uMist.value) * Math.min(1, dt * 0.15);
+    U.uMistT.value += dt * 0.05 * motion;
     if (R) {   // the chapter's realm (one of the six states) reshapes light, sky and sea
       const mixv = (x: number, y: number) => x + (y - x) * rw;
       U.uTint.value.set(U.uTint.value.x * mixv(1, R.tint[0]), U.uTint.value.y * mixv(1, R.tint[1]), U.uTint.value.z * mixv(1, R.tint[2]));
@@ -2060,6 +2289,7 @@ export class World {
       else if (this.deckView) this.placeRig();
       this.orb.scale.setScalar(0.3);   // the flame inside the masthead lantern's cage
       this.updateShipLook(dt);
+      this.updateCourseArrow();
       this.updateWake(dt);
     } else {
       for (const r of this.wakes) r.mesh.visible = false;
@@ -2072,7 +2302,7 @@ export class World {
     if (this.mapCanvas && (this.mapTick++ % 6 === 0)) { this.mapCanvas.hidden = this.mode !== "world" || !this.landRisen; this.drawMap(); }
     if (this.toast && this.toastTimer > 0) {
       this.toastTimer -= dt;
-      if (this.toastTimer <= 0) { this.toast.style.opacity = "0"; this.toast.style.transform = "translate(-50%, -8px)"; }
+      if (this.toastTimer <= 0) { this.toast.style.pointerEvents = "none"; this.toastStory = null; this.toast.style.opacity = "0"; this.toast.style.transform = "translate(-50%, -8px)"; }
     }
 
     this.updateWeather(dt, motion, v, a);
@@ -2137,7 +2367,7 @@ export class World {
 
   /** Leave one second of history on the explorer's path. */
   /** Brain command for the objects (from interact.AlphaControl, every decoded window). */
-  setControl(command: "idle" | "focus" | "relax", level: number) { this.control = { command, level }; }
+  setControl(command: "idle" | "focus" | "relax" | null, level: number) { this.control = { command: command ?? "idle", level }; }   // no command yet = idle
 
   // ---------------------------------------------------------------- beacons (brain-controlled objects)
   /** Each landmark has a fire. Near an unlit one, focusing (posterior alpha below baseline, interact.ts) kindles the
@@ -2155,7 +2385,20 @@ export class World {
   private calmMeter = 0;
   private regFrom: RealmName | null = null;
   private rockGeo: THREE.BufferGeometry | null = null;
-  private rockMat: THREE.Material | null = null;
+  private rockMat: THREE.MeshStandardMaterial | null = null;
+  /** Sea rock: photographed rock with its normal map, smooth shading, matte where dry and glossier where wet. */
+  private makeRockMat(): THREE.MeshStandardMaterial {
+    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0, normalScale: new THREE.Vector2(1.1, 1.1) });
+    this.rockMat = m; this.updateRockMat(); return m;
+  }
+  private updateRockMat() {
+    const m = this.rockMat; if (!m) return;
+    const U = this.U as unknown as Record<string, { value: THREE.Texture }>;
+    const set = (t: THREE.Texture) => { const c = t.clone(); c.repeat.set(3, 3); c.needsUpdate = true; return c; };
+    if (U.tRock.value.image && (U.tRock.value.image as HTMLImageElement).width > 4) m.map = set(U.tRock.value);
+    if (U.tRockN.value.image && (U.tRockN.value.image as HTMLImageElement).width > 4) m.normalMap = set(U.tRockN.value);
+    m.needsUpdate = true;
+  }
   /** Rocks dodged and hit, and each recovery from an unpleasant realm (seconds from entering it to calm). */
   dodges = 0;
   calmDodges = 0;
@@ -2186,12 +2429,21 @@ export class World {
   // ---------------------------------------------------------------- the brain helm and the lantern
   /** Brain-only steering with one control signal: the helm sweeps port, ahead, starboard, ahead (2.2 s each) and a
    * focus command takes the highlighted one (a scanning selector, as in single-switch interfaces). Port and
-   * starboard swing the course 45 degrees; ahead sets full sail. A relax command (outside a stage, without a flame
+   * starboard swing the course 45 degrees and hold it for 25 s; keep focusing and it keeps turning that way. Ahead
+   * sets full sail. A relax command (outside a stage, without a flame
    * to send) shortens sail. Near an unlit monument, focus kindles the masthead lantern; relaxing sends the flame. */
   static readonly HELM = ["port", "ahead", "starboard", "ahead"] as const;
+  /** Control level (half the default focus threshold) above which the helm selector waits for the command. */
+  static readonly HELM_HOLD = 0.35;
   private helmT = 0;
   private helmUntil = 0;
   private helmHeading = 0;
+  /** -1 port, +1 starboard while a course you picked is being held; 0 otherwise. Holding focus keeps turning. */
+  private helmDir = 0;
+  /** How long a picked course holds before the pilot returns to the voyage goal (renewed while you keep focusing). */
+  static readonly HELM_HOLD_S = 25;
+  /** Extra turn per second while focus is held after picking port or starboard (radians). */
+  static readonly HELM_TURN_RATE = 0.35;
   private sailUntil = 0;
   private sailK = 1;
   private nearUnlit: Landmark | null = null;
@@ -2204,6 +2456,14 @@ export class World {
   }
   private helmLive = false;
   private playNow = false;
+  /** The course you are holding, for the HUD and the arrow on the water: which way, how far the bow still has to
+   * swing (degrees, signed: negative is to port), whether focus is turning it further, and seconds left. */
+  get helmCourse(): { dir: -1 | 1; offDeg: number; turning: boolean; left: number } | null {
+    if (!this.helmDir || this.time >= this.helmUntil) return null;
+    const d = Math.atan2(Math.sin(this.helmHeading - this.heading), Math.cos(this.helmHeading - this.heading));
+    return { dir: this.helmDir as -1 | 1, offDeg: Math.round(d * 180 / Math.PI), turning: this.control.command === "focus",
+      left: Math.max(0, this.helmUntil - this.time) };
+  }
   /** What a brain command does next near a monument: focus kindles the lantern, relax sends the flame. */
   get lantern(): { step: "kindle" | "send"; name: string } | null {
     if (this.carried) return { step: "send", name: this.carried.name };
@@ -2234,7 +2494,7 @@ export class World {
     if (!ok) return false;
     if (!this.rockGeo) {
       this.rockGeo = rockGeometry();
-      this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true });
+      this.rockMat = this.makeRockMat();
     }
     const g = new THREE.Group();
     const n = 3 + Math.floor(Math.random() * 3);
@@ -2537,7 +2797,10 @@ export class World {
     this.playNow = play;
     const gateOn = this.stage?.phase === "gate";
     this.helmLive = play && !ahead && !this.carried && !this.flight && !this.nearUnlit && !gateOn && !this.landAt;
-    if (this.helmLive) this.helmT += dt * motion; else this.helmT = 0;
+    // the highlighted course holds still while focus is building toward a command (the decoder needs about a
+    // second of focus before it fires), so focus takes the course the wearer was looking at, not the next one
+    const building = this.control.command !== "focus" && this.control.command !== "relax" && this.control.level > World.HELM_HOLD;
+    if (this.helmLive) { if (!building) this.helmT += dt * motion; } else this.helmT = 0;
     if (cmd === "focus" && edge && play) {
       if (ahead) {                                           // focus: steer clear
         ahead.state = "dodged";
@@ -2551,11 +2814,23 @@ export class World {
       } else if (this.helmLive) {
         const opt = World.HELM[Math.floor(this.helmT / 2.2) % 4];
         if (opt === "ahead") { this.sailK = 1.6; this.sailUntil = this.time + 8; }
-        else { this.helmHeading = this.heading + (opt === "port" ? -0.8 : 0.8); this.helmUntil = this.time + 10; }   // heading grows to starboard
+        else {   // heading grows to starboard
+          this.helmDir = opt === "port" ? -1 : 1;
+          this.helmHeading = this.heading + this.helmDir * 0.8;
+          this.helmUntil = this.time + World.HELM_HOLD_S;
+        }
+        if (opt === "ahead") this.helmDir = 0;
         this.helmT = 0;
         this.onInteract?.("helm", { x: P.x, z: P.z, t: this.time, placed: opt === "port" ? -1 : opt === "starboard" ? 1 : 0 });
       }
     }
+    // keep focusing after taking port or starboard and the course keeps swinging that way, so you can feel focus
+    // steering the ship; letting go holds the course you reached until the hold runs out
+    if (this.helmDir && this.time < this.helmUntil && cmd === "focus" && !edge && play && !ahead) {
+      this.helmHeading += this.helmDir * World.HELM_TURN_RATE * dt * motion;
+      this.helmUntil = Math.max(this.helmUntil, this.time + World.HELM_HOLD_S);
+    }
+    if (this.helmDir && this.time >= this.helmUntil) this.helmDir = 0;
     // a calm mind sees the rocks in time and the pilot steers round them; a stressed one needs to focus
     const calmness = clamp(0.5 + 0.6 * this.cur.v - 0.5 * Math.max(0, this.cur.a), 0, 1);
     if (ahead && ahead.state === "ahead" && Math.hypot(ahead.x - P.x, ahead.z - P.z) < 30 && calmness > 0.55) {
@@ -2679,12 +2954,13 @@ export class World {
   }
   /** A tap on the world: the landmark there, or null (tapped elsewhere). */
   onPick: ((L: Landmark | null) => void) | null = null;
+  private toastStory: Landmark | null = null;
   private hoverTick = 0;
 
   /** Compile every material the voyage can show later (ship parts, rocks, gates, sea life, leaf cards) while the
    * world loads: a shader program compiled the first time it comes into view stalls that frame by 50-200 ms. */
   private warmUp() {
-    if (!this.rockGeo) { this.rockGeo = rockGeometry(); this.rockMat = new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }); }
+    if (!this.rockGeo) { this.rockGeo = rockGeometry(); this.rockMat = this.makeRockMat(); }
     this.ensureGateMats();
     const box = new THREE.BoxGeometry(0.01, 0.01, 0.01), tmp = new THREE.Group();
     tmp.add(new THREE.Mesh(this.rockGeo, this.rockMat!), ...this.gateMats.map(m => new THREE.Mesh(box, m)),
@@ -2774,7 +3050,7 @@ export class World {
     for (const h of this.hazards) this.scene.remove(h.g);
     this.hazards = []; this.dodges = 0; this.hits = 0; this.recoveries = []; this.regFrom = null; this.calmMeter = 0;
     if (this.stage) this.endStage(false);
-    this.stages = []; this.havenUntil = 0; this.calmBar = 0.35; this.flight = null; this.helmUntil = 0; this.sailUntil = 0;
+    this.stages = []; this.havenUntil = 0; this.calmBar = 0.35; this.flight = null; this.helmUntil = 0; this.helmDir = 0; this.sailUntil = 0;
     if (this.spark) this.spark.visible = false;
   }
 
@@ -3055,6 +3331,7 @@ export class World {
       t.style.cssText = "position:absolute;left:50%;top:12px;transform:translate(-50%,-8px);opacity:0;transition:opacity .6s,transform .6s;" +
         "pointer-events:none;background:rgba(12,16,24,.82);color:#fff;padding:10px 18px;border-radius:12px;text-align:center;" +
         "border:1px solid rgba(255,213,138,.45);box-shadow:0 6px 24px rgba(0,0,0,.35);z-index:3;max-width:80%";
+      t.addEventListener("click", () => { if (this.toastStory) { this.onPick?.(this.toastStory); this.toastTimer = 0.01; } });
       this.toast = t;
     }
     if (!this.mapCanvas) {

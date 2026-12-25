@@ -487,9 +487,20 @@ def check_mind_control(page):
     page.evaluate("window.emotif.mind.update = () => ({ level: 0, command: null, holdFor: 0, held: false })")
     page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landingOffers = false; })()")   # no landing offer: the helm is the focus target
     wait(page, "window.emotif.world.helm !== null && !document.getElementById('helm').hidden", 15, "helm shown on the HUD")
-    # focus is armed inside the page the moment port lights, so a slow round trip can't let the selector move on
-    page.evaluate("""(() => { const e = window.emotif, w = e.world; const t = setInterval(() => { if (w.helm === 'port') { clearInterval(t);
-      w.testH0 = w.heading; e.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false }); } }, 10); })()""")
+    # focus builds first (level up, no command yet), as with the real decoder's dwell: the highlighted course holds
+    page.evaluate("window.emotif.mind.update = () => ({ level: 1.2, command: null, holdFor: 0.5, held: false })")
+    wait(page, "window.emotif.world.control.level > 1 && window.emotif.world.control.command === 'idle'", 20, "focus is building (level up, no command yet)")
+    diag = """(() => { const w = window.emotif.world; return { helm: w.helm, t: w.helmT, cmd: w.control.command,
+      level: w.control.level, stage: w.stage && w.stage.phase, land: !!w.landAt, live: w.helmLive }; })()"""
+    a = page.evaluate(diag)
+    page.wait_for_timeout(1500)   # longer than one 2.2 s helm slot at EMOTIF_TIME_SCALE=3
+    b = page.evaluate(diag)
+    # while focus is building the selector's clock stands still (a gate or landing taking over the helm is a
+    # different state and is reported, not hidden)
+    assert b["helm"] == a["helm"] and b["t"] == a["t"], f"the highlighted course holds while focus builds: {a} -> {b}"
+    # put the held selector on port, then the command fires
+    page.evaluate("""(() => { const e = window.emotif, w = e.world; w.helmT = 0.5; w.testH0 = w.heading;
+      e.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false }); })()""")
     wait(page, "window.emotif.world.testH0 !== undefined && window.emotif.world.helmUntil > window.emotif.world.time", 20, "focus takes the course")
     # the commanded course swings 0.8 rad to port (the pilot may still hold off near shallows, which is the safe choice)
     assert page.evaluate("window.emotif.world.helmHeading < window.emotif.world.testH0 - 0.6"), "focus sets a course to port"

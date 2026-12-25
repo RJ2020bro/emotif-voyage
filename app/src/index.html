@@ -1,12 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Emotif</title>
-<meta name="description" content="Montage-agnostic EEG affect decoding with a closed-loop 3-D world and brain-controlled robot arm.">
+<title>Emotif Voyage</title>
+<meta name="description" content="A relaxation voyage on a 360° sea that responds to your EEG. Runs in the browser; works with a simulated headset or a Muse.">
 <meta name="theme-color" content="#15181b">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%232b6a9a'/%3E%3Cpath d='M6.5 17h4l2.2-6 3.4 11 2.6-8 1.6 3h5.2' fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible+Mono:wght@400;500;600&family=Atkinson+Hyperlegible+Next:wght@400;500;700&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya:wght@500;700&family=Atkinson+Hyperlegible+Mono:wght@400;500;600&family=Atkinson+Hyperlegible+Next:wght@400;500;700&display=swap">
+<style>
+#boot { position:fixed; inset:0; z-index:9999; display:grid; place-items:center; background:radial-gradient(120% 80% at 50% 70%, #1d3550 0%, #0b1420 60%, #070c13 100%); color:#f4f1ea; font:16px/1.4 system-ui,-apple-system,sans-serif; transition:opacity .6s ease; }
+#boot.gone { opacity:0; pointer-events:none; }
+#boot .b-in { display:grid; gap:14px; justify-items:center; text-align:center; padding:24px; }
+#boot .b-name { font:700 34px/1.1 Alegreya,Georgia,serif; letter-spacing:.005em; }
+#boot .b-line { color:rgba(244,241,234,.8); font-size:15px; }
+#boot .b-sea { width:180px; height:3px; border-radius:3px; background:rgba(244,241,234,.16); overflow:hidden; margin-top:6px; }
+#boot .b-sea i { display:block; width:40%; height:100%; border-radius:3px; background:#ffd58a; animation:bootwave 1.4s ease-in-out infinite; }
+@keyframes bootwave { 0% { transform:translateX(-110%); } 100% { transform:translateX(260%); } }
+@media (prefers-reduced-motion:reduce) { #boot .b-sea i { animation:none; width:100%; opacity:.6; } }
+</style>
+</head>
+<body>
+<div id="boot" role="status" aria-live="polite"><div class="b-in"><div class="b-name">Emotif Voyage</div><div class="b-line">A calm 360° sea that follows your EEG</div><div class="b-sea" aria-hidden="true"><i></i></div><div class="b-line" style="font-size:13px;opacity:.75">Loading the sea</div></div></div>
 <style>/*CSS*/</style>
 <noscript>Emotif needs JavaScript.</noscript>
 <script>/*JS*/</script>
+<script>addEventListener("load", () => { const b = document.getElementById("boot"); if (!b) return; requestAnimationFrame(() => requestAnimationFrame(() => { b.classList.add("gone"); setTimeout(() => b.remove(), 700); })); });</script>
+</body>
+</html>

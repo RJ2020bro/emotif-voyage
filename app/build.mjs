@@ -1,7 +1,7 @@
 // Builds web/index.html (one self-contained file: app + three.js + muse-js + CSS) and, with
 // --test-bundles, CommonJS bundles of the pure modules for the Python/Node parity tests.
 import { build } from "esbuild";
-import { readFileSync, writeFileSync, mkdirSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, readdirSync, existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -33,14 +33,21 @@ const figFiles = {
   closedloop: "results/closed_loop/fig_closed_loop.png",
 };
 const figs = {};
+// a lossless .webp next to a figure (scripts/webp_assets.py) has the same pixels at about a third of the size
+const dataUri = (path, mime) => `data:${mime};base64,` + readFileSync(path).toString("base64");
 for (const [k, rel] of Object.entries(figFiles)) {
-  try { figs[k] = "data:image/png;base64," + readFileSync(join(here, "..", rel)).toString("base64"); } catch { /* not generated */ }
+  const png = join(here, "..", rel), webp = png.replace(/\.png$/, ".webp");
+  try { figs[k] = existsSync(webp) ? dataUri(webp, "image/webp") : dataUri(png, "image/png"); } catch { /* not generated */ }
 }
 // image library for the Natural world (scripts/build_assets.py; credits in app/assets/CREDITS.md)
 const assets = {};
-for (const f of readdirSync(join(here, "assets"))) {
+const assetFiles = readdirSync(join(here, "assets"));
+for (const f of assetFiles) {
   const m = f.match(/^([a-z0-9_]+)\.(jpg|png)$/);
-  if (m) assets[m[1]] = `data:image/${m[2] === "jpg" ? "jpeg" : "png"};base64,` + readFileSync(join(here, "assets", f)).toString("base64");
+  if (!m) continue;
+  const webp = join(here, "assets", m[1] + ".webp");
+  assets[m[1]] = existsSync(webp) ? dataUri(webp, "image/webp")
+    : dataUri(join(here, "assets", f), m[2] === "jpg" ? "image/jpeg" : "image/png");
 }
 const tpl = readFileSync(join(here, "src", "index.html"), "utf8");
 const figJs = `window.__EMOTIF_FIGS=${JSON.stringify(figs)};window.__EMOTIF_ASSETS=${JSON.stringify(assets)};window.__EMOTIF_CHUNK_WORKER=${workerSrc};`;

@@ -1,5 +1,7 @@
 # Emotif Voyage
 
+[![CI](https://github.com/RJ2020bro/emotif-voyage/actions/workflows/ci.yml/badge.svg)](https://github.com/RJ2020bro/emotif-voyage/actions/workflows/ci.yml) ![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)
+
 The player stands on the deck of a ship. The sea around them is built from their brain state, two seconds at a time.
 
 Emotif Voyage reads EEG from a consumer headset (Emotiv Insight by default), decodes emotional state with facial muscle removed, and turns it into a procedural, mythic sea viewed in 360°, on screen or in a VR headset. Seas of stress, anxiety, anger or low mood are *stages*: the only way out is to calm down. Focus and relaxation steer the ship and light lanterns. Every cleared stage is logged, so the session becomes a measured record of how fast the player regulates.
@@ -91,3 +93,19 @@ docs/        RESULTS · METHODOLOGY · RESEARCH_PLAN · LITERATURE · HARDWARE �
 - Focus/relax control reads posterior alpha and needs a few seconds per action.
 
 Data: GAMEEMO (Alakus et al. 2020), Bird et al. (2018), EEGdenoiseNet (Zhang et al. 2021). Image credits: `docs/IMAGE_CREDITS.md`.
+
+## Page weight (Dec 2026)
+
+The figures and textures embedded in `web/index.html` are now stored as WebP: figures lossless (identical pixels), photos and the leaf sprite at quality 90. `python scripts/webp_assets.py` regenerates them; `app/build.mjs` uses a `.webp` file whenever one sits next to the original and falls back to the PNG or JPEG otherwise.
+
+| | Before | After |
+|---|---|---|
+| `web/index.html` | 4,720 KB | 3,176 KB |
+| Load on a 10 Mbit/s link, 60 ms latency (3 runs, headless Chromium) | 4.76 to 4.84 s | 3.38 to 3.54 s |
+| Start button visible | 5.16 to 5.36 s | 3.78 to 3.95 s |
+
+Frame rate is unchanged (the renderer is GPU-bound and already scales its resolution to hold frame time).
+
+## Privacy
+
+EEG is decoded in the browser and never uploaded. The full policy is in [`web/privacy.html`](web/privacy.html), published next to the app. Emotif Voyage is a relaxation game and research tool; it does not diagnose or treat any condition.
