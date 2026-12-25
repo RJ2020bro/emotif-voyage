@@ -2367,7 +2367,7 @@ export class World {
 
   /** Leave one second of history on the explorer's path. */
   /** Brain command for the objects (from interact.AlphaControl, every decoded window). */
-  setControl(command: "idle" | "focus" | "relax", level: number) { this.control = { command, level }; }
+  setControl(command: "idle" | "focus" | "relax" | null, level: number) { this.control = { command: command ?? "idle", level }; }   // no command yet = idle
 
   // ---------------------------------------------------------------- beacons (brain-controlled objects)
   /** Each landmark has a fire. Near an unlit one, focusing (posterior alpha below baseline, interact.ts) kindles the
@@ -2799,7 +2799,7 @@ export class World {
     this.helmLive = play && !ahead && !this.carried && !this.flight && !this.nearUnlit && !gateOn && !this.landAt;
     // the highlighted course holds still while focus is building toward a command (the decoder needs about a
     // second of focus before it fires), so focus takes the course the wearer was looking at, not the next one
-    const building = this.control.command === "idle" && this.control.level > World.HELM_HOLD;
+    const building = this.control.command !== "focus" && this.control.command !== "relax" && this.control.level > World.HELM_HOLD;
     if (this.helmLive) { if (!building) this.helmT += dt * motion; } else this.helmT = 0;
     if (cmd === "focus" && edge && play) {
       if (ahead) {                                           // focus: steer clear

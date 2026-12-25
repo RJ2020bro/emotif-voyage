@@ -489,7 +489,7 @@ def check_mind_control(page):
     wait(page, "window.emotif.world.helm !== null && !document.getElementById('helm').hidden", 15, "helm shown on the HUD")
     # focus builds first (level up, no command yet), as with the real decoder's dwell: the highlighted course holds
     page.evaluate("window.emotif.mind.update = () => ({ level: 1.2, command: null, holdFor: 0.5, held: false })")
-    wait(page, "window.emotif.world.control.level > 1 && window.emotif.world.control.command === 'idle'", 20, "focus is building")
+    wait(page, "window.emotif.world.control.level > 1 && window.emotif.world.control.command === 'idle'", 20, "focus is building (level up, no command yet)")
     diag = """(() => { const w = window.emotif.world; return { helm: w.helm, t: w.helmT, cmd: w.control.command,
       level: w.control.level, stage: w.stage && w.stage.phase, land: !!w.landAt, live: w.helmLive }; })()"""
     a = page.evaluate(diag)
