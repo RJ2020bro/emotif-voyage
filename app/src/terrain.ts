@@ -345,14 +345,21 @@ export class Terrain {
 
   groundColor(h: number, slope: number, jitter: number): RGB {
     const p = this.pal, t = this.spec.terrain, style = this.spec.style;
-    let c: RGB;
-    if (h < -0.3) c = mul(mix(p.low, p.water, 0.35), 0.75);
-    else if (h < 1 && t.water > 0.02) c = mix(p.low, SAND, 0.55);
-    else {
-      const u = h / Math.max(2, t.height);
-      c = u < 0.5 ? mix(p.low, p.high, u / 0.5) : mix(p.high, p.peak, smooth(0.62, 0.92, u));
-    }
-    c = mix(c, mix(p.high, ROCK, 0.6), smooth(0.9, 1.6, slope) * 0.8);
+    const u = Math.max(0, h) / Math.max(2, t.height);
+    let c: RGB = u < 0.5 ? mix(p.low, p.high, u / 0.5) : mix(p.high, p.peak, smooth(0.62, 0.92, u));
+    if (t.water > 0.02) {
+      // shoreline in bands, blended rather than cut: seabed, dark wet sand at the waterline, dry sand, then the land
+      const sand = mix(p.low, SAND, 0.55);
+      const wetSand = mul(mix(sand, p.water, 0.18), 0.72);
+      const seabed = mul(mix(p.low, p.water, 0.35), 0.75);
+      c = mix(sand, c, smooth(0.75, 1.5, h));
+      c = mix(wetSand, c, smooth(-0.05, 0.35, h));
+      c = mix(seabed, c, smooth(-0.6, -0.2, h));
+    } else if (h < -0.3) c = mul(mix(p.low, p.water, 0.35), 0.75);
+    // steep ground shows rock, with faint horizontal layers like a sea cliff
+    const steep = smooth(0.9, 1.6, slope);
+    const strata = 0.9 + 0.1 * Math.sin(h * 3.3 + jitter * 0.8);
+    c = mix(c, mul(mix(p.high, ROCK, 0.6), strata), steep * 0.8);
     c = mul(c, 0.95 + 0.1 * jitter);
     if (style === "dream") c = mix(c, [1, 1, 1], 0.12);
     if (style === "neon") c = mix(mul(c, 0.12), p.accent, 0.05);
