@@ -79,7 +79,10 @@ def main():
         page.evaluate("window.emotif.world.setViewMode('deck')")
         # the course arrow: take port and keep focusing
         page.evaluate("window.emotif.mind.update = () => ({ level: 0, command: null, holdFor: 0, held: false })")
-        page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landingOffers = false; w.helmT = 0.5; })()")
+        page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landingOffers = false; w.carried = null; w.flight = null; })()")
+        page.evaluate(NEAR_ISLAND + "(400)")
+        settle(page, 1)
+        page.evaluate("window.emotif.world.helmT = 0.5")
         settle(page, 1)
         page.evaluate("window.emotif.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false })")
         settle(page, 2); shot(page, "06_focus_steering")

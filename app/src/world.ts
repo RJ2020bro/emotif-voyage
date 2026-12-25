@@ -295,18 +295,22 @@ void main() {
     vec3 n = normalize(vec3(-d.x * uWave, 1.0, -d.y * uWave));
     vec3 v = normalize(cameraPosition - vWorld);
     vec3 r = reflect(-v, n); r.y = abs(r.y);
+    // Fresnel from a calmer normal: real water at a steep angle shows its own colour, not white sky in every
+    // ripple, so the reflection builds toward the horizon instead of in blotches under the bow
+    vec3 nf = normalize(vec3(-d.x * uWave * 0.45, 1.0, -d.y * uWave * 0.45));
     vec3 refl = mix(mix(uHorizon, uTop, 0.45), uTop, pow(clamp(r.y, 0.0, 1.0), 0.5));
     if (uSkyOn > 0.5) {                            // the sea mirrors the real sky photo (clouds included), softly blurred
       float u = fract(atan(r.z, r.x) / 6.2831853 + 0.5 + uSkyRot);
       float vv = clamp(asin(clamp(r.y, 0.0, 1.0)) / 1.5707963, 0.004, 0.996);
-      vec3 photo = textureLod(tSky, vec2(u, vv), 1.0 + 4.0 * smoothstep(25.0, 260.0, dist)).rgb;
+      vec3 photo = textureLod(tSky, vec2(u, vv), 2.2 + 3.3 * smoothstep(25.0, 260.0, dist)).rgb;   // rippled water blurs the clouds
       if (uSkyMix > 0.001) photo = mix(photo, refl * (0.45 + 1.1 * dot(photo, vec3(0.2126, 0.7152, 0.0722))), uSkyMix);
       refl = mix(refl, photo, smoothstep(0.01, 0.08, r.y));
     }
-    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(n, v), 0.0), 5.0);
+    float fres = 0.02 + 0.98 * pow(1.0 - max(dot(nf, v), 0.0), 5.0);
+    refl *= 0.9;                                   // a rough sea reflects a little less than a mirror
     float sr = max(dot(r, uSunDir), 0.0);
     float spec = pow(sr, 400.0) * 5.0 + pow(sr, 60.0) * 0.35 + pow(sr, 8.0) * 0.05;   // sharp glints on a soft glitter path
-    vec3 deep = uWater * 0.18, shallow = uWater * vec3(0.55, 1.05, 1.0) * 0.9;
+    vec3 deep = uWater * 0.3, shallow = uWater * vec3(0.55, 1.05, 1.0) * 0.9;
     // light through the wave tops: crests facing away from the sun glow teal (subsurface scattering)
     float sss = pow(max(dot(-v, uSunDir) * 0.5 + 0.5, 0.0), 3.0) * clamp(hgt * 0.35 + 0.35, 0.0, 1.0);
     vec3 body = mix(deep, shallow, sss * (0.35 + 0.65 * (1.0 - n.y) * 6.0) * 0.6) * (0.6 + 0.4 * max(uSunDir.y, 0.0));
@@ -535,6 +539,40 @@ function blankTexture(): THREE.Texture {
 }
 /** Ship planking, drawn once: 6 planks per world unit with staggered butt joints, caulked seams and grain.
  * Shape and extrude UVs are in world units, so one repeat is one unit of deck or hull. Null outside a browser. */
+/** A lofted wooden hull: stations from stern to stem, each a curved section from the keel up to the sheer line,
+ * with deadrise (a V bottom), flare and a sheer that rises toward bow and stern, closed by a transom. The plan view
+ * follows `halfBreadth`, so the deck outline sits inside it. UVs run along the planks for the plank texture. */
+function loftedHull(halfBreadth: (x: number) => number, x0: number, x1: number, stations = 34, ring = 12): THREE.BufferGeometry {
+  const pos: number[] = [], uv: number[] = [], idx: number[] = [];
+  const sheer = (x: number) => { const u = (x - x0) / (x1 - x0); return 0.52 + 0.36 * Math.pow(Math.max(0, u - 0.55) / 0.45, 2) + 0.2 * Math.pow(Math.max(0, 0.25 - u) / 0.25, 2); };
+  const keel = (x: number) => { const u = (x - x0) / (x1 - x0); return -1.0 + 0.55 * Math.pow(Math.max(0, u - 0.8) / 0.2, 1.6) + 0.25 * Math.pow(Math.max(0, 0.08 - u) / 0.08, 1.4); };
+  const cols = ring * 2 + 1;   // port sheer -> keel -> starboard sheer
+  for (let i = 0; i <= stations; i++) {
+    const x = x0 + (x1 - x0) * i / stations, b = Math.max(0.02, halfBreadth(x)), top = sheer(x), bot = keel(x);
+    for (let j = 0; j < cols; j++) {
+      const side = j < ring ? -1 : 1, t = Math.abs(j - ring) / ring;      // t: 0 at the keel, 1 at the sheer
+      const y = bot + (top - bot) * (0.12 + 0.88 * Math.pow(t, 0.85)) * (t > 0 ? 1 : 0) + (t === 0 ? 0 : 0);
+      const w = b * (Math.pow(Math.sin(t * Math.PI / 2), 0.55) * (1 - 0.04 * Math.max(0, t - 0.85) / 0.15));   // round bilge, a little tumblehome
+      pos.push(x, t === 0 ? bot : y, side * w);
+      uv.push((x - x0) / 1.6, t * 1.3);
+    }
+  }
+  for (let i = 0; i < stations; i++) for (let j = 0; j < cols - 1; j++) {
+    const a = i * cols + j, b2 = a + cols;
+    idx.push(a, b2, a + 1, a + 1, b2, b2 + 1);
+  }
+  const base = pos.length / 3;   // transom: fan from the stern section's centre
+  const cx = x0, cy = (sheer(x0) + keel(x0)) / 2;
+  pos.push(cx, cy, 0); uv.push(0, 0.6);
+  for (let j = 0; j < cols - 1; j++) idx.push(base, j + 1, j);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("uv", new THREE.Float32BufferAttribute(uv, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
 function plankTexture(): THREE.Texture | null {
   if (typeof document === "undefined") return null;
   const N = 256, P = 6, c = document.createElement("canvas");
@@ -1413,13 +1451,22 @@ export class World {
     const sh = new THREE.Shape();
     sh.moveTo(-2.5, -0.95); sh.lineTo(1.1, -1.1); sh.quadraticCurveTo(2.6, -0.95, 3.4, 0); sh.quadraticCurveTo(2.6, 0.95, 1.1, 1.1);
     sh.lineTo(-2.5, 0.95); sh.quadraticCurveTo(-2.95, 0, -2.5, -0.95);
-    const hullG = new THREE.ExtrudeGeometry(sh, { depth: 0.9, bevelEnabled: true, bevelThickness: 0.35, bevelSize: 0.3, bevelSegments: 3, curveSegments: 10 });
-    hullG.rotateX(-Math.PI / 2);
-    hullG.translate(0, -0.75, 0);
+    // the hull's plan view comes from the deck outline (plus the planking's thickness), so the two always match
+    const outline = sh.getPoints(60);
+    const halfB = (x: number) => {
+      let best = 0;
+      for (let k = 0; k < outline.length; k++) {
+        const a = outline[k], b = outline[(k + 1) % outline.length];
+        if ((a.x - x) * (b.x - x) <= 0 && a.x !== b.x) best = Math.max(best, Math.abs(a.y + (b.y - a.y) * (x - a.x) / (b.x - a.x)));
+      }
+      return best + 0.1;
+    };
+    const hullG = loftedHull(halfB, -2.62, 3.42);
     const planks = this.planks = plankTexture();
     const wood = new THREE.MeshLambertMaterial({ color: 0x7a5434, emissive: 0x1e140c });
     const hullWood = new THREE.MeshLambertMaterial({ color: planks ? 0xd9b899 : 0x7a5434, emissive: 0x1e140c, map: planks });
     const hull = new THREE.Mesh(hullG, hullWood);
+    hullWood.side = THREE.DoubleSide;   // the open top shows the inside of the planking from the deck
     const deckG = new THREE.ShapeGeometry(sh, 10);
     deckG.rotateX(-Math.PI / 2);
     deckG.translate(0, 0.17, 0);
@@ -1441,7 +1488,8 @@ export class World {
     bow.rotation.z = -Math.PI / 2 - 0.35;
     bow.position.set(3.6, 0.55, 0);
     // gunwale: a rounded rail along the hull's top edge, so the ship frames the view from the deck
-    const rim = sh.getPoints(24).map(p => new THREE.Vector3(p.x, 0.52, -p.y));
+    const sheerY = (x: number) => { const u = (x + 2.62) / 6.04; return 0.52 + 0.36 * Math.pow(Math.max(0, u - 0.55) / 0.45, 2) + 0.2 * Math.pow(Math.max(0, 0.25 - u) / 0.25, 2); };
+    const rim = sh.getPoints(24).map(p => new THREE.Vector3(p.x * 1.03, sheerY(p.x) + 0.02, -p.y * 1.09));
     const rail = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(rim, true), 120, 0.06, 6, true),
       new THREE.MeshLambertMaterial({ color: 0x4a3322, emissive: 0x120c07 }));
     g.add(hull, deck, rail, mast, spar, this.sail, bow);
@@ -1455,6 +1503,40 @@ export class World {
       line.quaternion.setFromUnitVectors(up, d.normalize());
       g.add(line);
     }
+    // working detail: dark wales along the topsides, a stern rudder, a bowsprit, an aft deckhouse with a door, a
+    // cargo hatch, barrels lashed by the mast, and a coil of rope; all Lambert, a few hundred triangles in all
+    const darkWood = new THREE.MeshLambertMaterial({ color: 0x3b281a, emissive: 0x0d0805 });
+    for (const [lift, out] of [[0.18, 1.0], [0.36, 1.02]] as const) {
+      const pts = sh.getPoints(40).map(p => new THREE.Vector3(p.x * 1.02, sheerY(p.x) - lift, -p.y * out * 1.1));
+      g.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts, true), 160, 0.045, 5, true), darkWood));
+    }
+    const rudder = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.3, 0.07), darkWood);
+    rudder.position.set(-2.82, -0.25, 0);
+    const tiller = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.035, 1.1, 6), wood);
+    tiller.rotation.z = Math.PI / 2 - 0.12; tiller.position.set(-2.3, 0.86, 0);
+    const sprit = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.07, 2.0, 7), wood);
+    sprit.rotation.z = -Math.PI / 2 + 0.28; sprit.position.set(4.1, 1.05, 0);
+    const house = new THREE.Group();
+    const walls = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.62, 1.2), hullWood);
+    walls.position.y = 0.31;
+    const roof = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.07, 1.36), darkWood);
+    roof.position.y = 0.65; roof.rotation.z = 0.04;
+    const door = new THREE.Mesh(new THREE.PlaneGeometry(0.34, 0.46), darkWood);
+    door.position.set(0.58, 0.25, 0); door.rotation.y = Math.PI / 2;
+    house.add(walls, roof, door);
+    house.position.set(-1.65, 0.17, 0);
+    const hatch = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.12, 0.7), darkWood);
+    hatch.position.set(1.45, 0.23, 0);
+    const barrelG = new THREE.CylinderGeometry(0.17, 0.17, 0.44, 10);
+    { const bp = barrelG.attributes.position as THREE.BufferAttribute;   // bulge the staves
+      for (let i = 0; i < bp.count; i++) { const k = 1 + 0.16 * Math.cos(bp.getY(i) / 0.22 * Math.PI / 2); bp.setX(i, bp.getX(i) * k); bp.setZ(i, bp.getZ(i) * k); }
+      barrelG.computeVertexNormals(); }
+    for (const [x, z] of [[-0.35, 0.62], [-0.35, 0.25], [-0.72, 0.6]]) {
+      const b = new THREE.Mesh(barrelG, wood); b.position.set(x, 0.39, z); g.add(b);
+    }
+    const coil = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.045, 5, 14), rope);
+    coil.rotation.x = Math.PI / 2; coil.position.set(0.9, 0.22, -0.6);
+    g.add(rudder, tiller, sprit, house, hatch, coil);
     // a pennant above the lantern, streaming aft and rippling with the wind (vertices moved in updateShipLook)
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.03, 0.75, 5), wood);
     pole.position.set(0.3, MAST + 0.55, 0);
