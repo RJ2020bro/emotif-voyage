@@ -695,3 +695,15 @@ input[type=checkbox] { width: 22px; height: 22px; flex: none; }
 #voySteady { appearance: none; -webkit-appearance: none; width: 24px; height: 24px; border: 2px solid rgba(244, 241, 234, .65); border-radius: 6px; background: rgba(5, 9, 14, .3); cursor: pointer; }
 #voySteady:checked { background: #ffd58a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='%23161208' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px no-repeat; border-color: #ffd58a; }
 #voySteady:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
+#voySteady:checked { background: #ffd58a url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5' fill='none' stroke='%23161208' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/18px no-repeat; border-color: #ffd58a; }
+#voySteady:focus-visible { outline: 3px solid #ffd58a; outline-offset: 2px; }
+
+/* Phones and tablets: a backdrop blur over the moving 3D sea is redrawn every frame and is one of the
+   costliest things Safari does, so touch screens get the same panels with a slightly darker fill instead. */
+@media (pointer: coarse) {
+  .readout, .stage-tools .btn, .base-card, .demo-caption, .mind-hud, .logbook, .myth-card, body.voyage .voy-menu {
+    -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+  }
+  .stage-tools .btn, .mind-hud, body.voyage .voy-menu { background: rgba(10, 13, 18, .8); }
+  .myth-card { background: rgba(9, 12, 17, .9); }
+}
