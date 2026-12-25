@@ -2300,6 +2300,8 @@ export class World {
    * starboard swing the course 45 degrees; ahead sets full sail. A relax command (outside a stage, without a flame
    * to send) shortens sail. Near an unlit monument, focus kindles the masthead lantern; relaxing sends the flame. */
   static readonly HELM = ["port", "ahead", "starboard", "ahead"] as const;
+  /** Control level (half the default focus threshold) above which the helm selector waits for the command. */
+  static readonly HELM_HOLD = 0.35;
   private helmT = 0;
   private helmUntil = 0;
   private helmHeading = 0;
@@ -2648,7 +2650,10 @@ export class World {
     this.playNow = play;
     const gateOn = this.stage?.phase === "gate";
     this.helmLive = play && !ahead && !this.carried && !this.flight && !this.nearUnlit && !gateOn && !this.landAt;
-    if (this.helmLive) this.helmT += dt * motion; else this.helmT = 0;
+    // the highlighted course holds still while focus is building toward a command (the decoder needs about a
+    // second of focus before it fires), so focus takes the course the wearer was looking at, not the next one
+    const building = this.control.command === "idle" && this.control.level > World.HELM_HOLD;
+    if (this.helmLive) { if (!building) this.helmT += dt * motion; } else this.helmT = 0;
     if (cmd === "focus" && edge && play) {
       if (ahead) {                                           // focus: steer clear
         ahead.state = "dodged";

@@ -487,9 +487,15 @@ def check_mind_control(page):
     page.evaluate("window.emotif.mind.update = () => ({ level: 0, command: null, holdFor: 0, held: false })")
     page.evaluate("(() => { const w = window.emotif.world; w.lit.has = () => true; w.landingOffers = false; })()")   # no landing offer: the helm is the focus target
     wait(page, "window.emotif.world.helm !== null && !document.getElementById('helm').hidden", 15, "helm shown on the HUD")
-    # focus is armed inside the page the moment port lights, so a slow round trip can't let the selector move on
-    page.evaluate("""(() => { const e = window.emotif, w = e.world; const t = setInterval(() => { if (w.helm === 'port') { clearInterval(t);
-      w.testH0 = w.heading; e.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false }); } }, 10); })()""")
+    # focus builds first (level up, no command yet), as with the real decoder's dwell: the highlighted course holds
+    page.evaluate("window.emotif.mind.update = () => ({ level: 1.2, command: null, holdFor: 0.5, held: false })")
+    wait(page, "window.emotif.world.control.level > 1", 20, "focus is building")
+    h1 = page.evaluate("window.emotif.world.helm")
+    page.wait_for_timeout(1500)   # longer than one 2.2 s helm slot at EMOTIF_TIME_SCALE=3
+    assert page.evaluate("window.emotif.world.helm") == h1, "the highlighted course holds while focus builds"
+    # put the held selector on port, then the command fires
+    page.evaluate("""(() => { const e = window.emotif, w = e.world; w.helmT = 0.5; w.testH0 = w.heading;
+      e.mind.update = () => ({ level: 1.2, command: 'focus', holdFor: 2, held: false }); })()""")
     wait(page, "window.emotif.world.testH0 !== undefined && window.emotif.world.helmUntil > window.emotif.world.time", 20, "focus takes the course")
     # the commanded course swings 0.8 rad to port (the pilot may still hold off near shallows, which is the safe choice)
     assert page.evaluate("window.emotif.world.helmHeading < window.emotif.world.testH0 - 0.6"), "focus sets a course to port"
