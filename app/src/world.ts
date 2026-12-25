@@ -1625,7 +1625,7 @@ export class World {
       const d: Discovery = { name: L.name, kind: L.kind, x: L.x, z: L.z, t: this.time, v: this.cur.v, a: this.cur.a };
       this.found.set(L.key, d);
       this.log.push(d);
-      this.showToast(L.name, this.log.length);
+      this.showToast(L.name, this.log.length, undefined, undefined, L);
       this.addLabel(L);
       this.onDiscover?.(d, this.log.length);
       if (this.goal?.key === L.key) this.goal = null;
@@ -1672,22 +1672,26 @@ export class World {
     this.labels.set(L.key, sp);
   }
 
-  showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap it to read its story`) {
+  showToast(name: string, n: number, kicker = "Discovered", sub = `${n} in the logbook · tap here to read its story`, story?: Landmark) {
     if (!this.toast) return;
     this.toast.textContent = "";
+    // a discovery card opens the landmark's story when tapped: far landmarks are hard to hit on a phone
+    this.toastStory = story ?? null;
+    this.toast.style.pointerEvents = story ? "auto" : "none";
+    this.toast.style.cursor = story ? "pointer" : "";
     const a = document.createElement("div");
     a.textContent = kicker;
-    a.style.cssText = "font:600 10px system-ui,sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#ffd58a";
+    a.style.cssText = "font:600 11px var(--font-sans,system-ui),sans-serif;letter-spacing:.14em;text-transform:uppercase;color:#ffd58a";
     const b = document.createElement("div");
     b.textContent = name;
-    b.style.cssText = "font:600 16px Georgia,'Times New Roman',serif;margin-top:1px";
+    b.style.cssText = "font:700 18px var(--font-display,Georgia),serif;margin-top:1px";
     const c = document.createElement("div");
     c.textContent = sub;
-    c.style.cssText = "font:11px system-ui,sans-serif;opacity:.8;margin-top:1px;max-width:320px";
+    c.style.cssText = "font:13px var(--font-sans,system-ui),sans-serif;opacity:.85;margin-top:2px;max-width:320px";
     this.toast.append(a, b, c);
     this.toast.style.opacity = "1";
     this.toast.style.transform = "translate(-50%, 0)";
-    this.toastTimer = 3;
+    this.toastTimer = story ? 6 : 3;
   }
 
   /** Seabirds circle the explorer: a flock when the state is pleasant, a few when it is not, almost none at night. */
@@ -2166,7 +2170,7 @@ export class World {
     if (this.mapCanvas && (this.mapTick++ % 6 === 0)) { this.mapCanvas.hidden = this.mode !== "world" || !this.landRisen; this.drawMap(); }
     if (this.toast && this.toastTimer > 0) {
       this.toastTimer -= dt;
-      if (this.toastTimer <= 0) { this.toast.style.opacity = "0"; this.toast.style.transform = "translate(-50%, -8px)"; }
+      if (this.toastTimer <= 0) { this.toast.style.pointerEvents = "none"; this.toastStory = null; this.toast.style.opacity = "0"; this.toast.style.transform = "translate(-50%, -8px)"; }
     }
 
     this.updateWeather(dt, motion, v, a);
@@ -2786,6 +2790,7 @@ export class World {
   }
   /** A tap on the world: the landmark there, or null (tapped elsewhere). */
   onPick: ((L: Landmark | null) => void) | null = null;
+  private toastStory: Landmark | null = null;
   private hoverTick = 0;
 
   /** Compile every material the voyage can show later (ship parts, rocks, gates, sea life, leaf cards) while the
@@ -3162,6 +3167,7 @@ export class World {
       t.style.cssText = "position:absolute;left:50%;top:12px;transform:translate(-50%,-8px);opacity:0;transition:opacity .6s,transform .6s;" +
         "pointer-events:none;background:rgba(12,16,24,.82);color:#fff;padding:10px 18px;border-radius:12px;text-align:center;" +
         "border:1px solid rgba(255,213,138,.45);box-shadow:0 6px 24px rgba(0,0,0,.35);z-index:3;max-width:80%";
+      t.addEventListener("click", () => { if (this.toastStory) { this.onPick?.(this.toastStory); this.toastTimer = 0.01; } });
       this.toast = t;
     }
     if (!this.mapCanvas) {
