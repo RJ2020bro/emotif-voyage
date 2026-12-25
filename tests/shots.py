@@ -30,7 +30,7 @@ def settle(page, s=2.5):
 
 
 def shot(page, name):
-    page.screenshot(path=os.path.join(OUT, f"{name}.png"), timeout=120000)
+    page.screenshot(path=os.path.join(OUT, f"{name}.jpg"), type="jpeg", quality=80, timeout=120000)
     print("  shot", name)
 
 
@@ -51,7 +51,8 @@ def open_voyage(browser, port, viewport):
 
 NEAR_ISLAND = """((dist) => { const w = window.emotif.world;
   const L = w.terrain.landmarksNear(w.pos.x, w.pos.z, 2000)[0]; if (!L) return null;
-  const p = w.terrain.spawnSea(L.x, L.z, dist); w.pos.x = p.x; w.pos.z = p.z;
+  let p = null; for (const d of [dist, dist * 0.8, dist * 1.3, dist * 0.6, dist * 1.7]) { p = w.terrain.spawnSea(L.x, L.z, d); if (p) break; }
+  if (!p) return null; w.pos.x = p.x; w.pos.z = p.z;
   w.heading = Math.atan2(L.z - p.z, L.x - p.x); w.lookYaw = 0; w.lookPitch = -0.05; return L.name; })"""
 
 
