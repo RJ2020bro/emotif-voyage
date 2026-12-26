@@ -1635,7 +1635,7 @@ export class World {
     this.ship.add(this.lanternLight);
     this.foamTex = foamTexture();
     const foam = this.foamMat = glow(new THREE.MeshBasicMaterial({ map: this.foamTex, vertexColors: true, transparent: true, depthWrite: false, fog: true, side: THREE.DoubleSide,
-      color: this.foamTex ? 0xffffff : 0xe8eef2, opacity: this.foamTex ? 0.9 : 0.35 }), 1.3);   // (keeps its white through the tone curve)
+      color: this.foamTex ? 0xffffff : 0xe8eef2, opacity: this.foamTex ? 0.9 : 0.35 }), 1.15);   // (keeps its white through the tone curve)
     this.wakes = [new Ribbon(70, foam, 0.55, 0.35, 0, 7), new Ribbon(30, foam, 0.25, 0.25, 1.1, 2.6), new Ribbon(30, foam, 0.25, 0.25, 1.1, 2.6)];
     for (const r of this.wakes) { r.mesh.renderOrder = 2; this.scene.add(r.mesh); }
     const N = 90, pos = new Float32Array(N * 3).fill(0);

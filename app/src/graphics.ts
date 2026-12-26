@@ -23,6 +23,7 @@ export type TierSignals = {
   param: string | null;     // ?quality=
   software: boolean;        // software rasteriser (SwiftShader, llvmpipe, ...): the extra passes would crawl
   mobile: boolean;
+  ios: boolean;             // iOS reports no device memory and a capped core count: those signals are skipped there
   cores: number;
   memoryGB: number | null;  // navigator.deviceMemory where the browser tells it
   floatTargets: boolean;    // half-float colour targets render (needed for the HDR scene and bloom)
@@ -34,7 +35,7 @@ export function pickTier(s: TierSignals): { tier: Tier; pinned: boolean } {
   const p = (s.param ?? "").toLowerCase();
   if (p === "low" || p === "medium" || p === "high") return { tier: p === "low" || s.floatTargets ? p : "low", pinned: true };
   if (s.perfMode || s.software || !s.floatTargets) return { tier: "low", pinned: false };
-  if (s.mobile) return { tier: (s.memoryGB !== null && s.memoryGB < 3) || (s.cores > 0 && s.cores < 4) ? "low" : "medium", pinned: false };
+  if (s.mobile) return { tier: (s.memoryGB !== null && s.memoryGB < 3) || (!s.ios && s.cores > 0 && s.cores < 4) ? "low" : "medium", pinned: false };
   return { tier: (s.cores > 0 && s.cores <= 2) || (s.memoryGB !== null && s.memoryGB < 4) ? "medium" : "high", pinned: false };
 }
 
@@ -48,7 +49,8 @@ export function readSignals(renderer: THREE.WebGLRenderer, search: string, perfM
   } catch { /* hidden by the browser */ }
   const nav = typeof navigator !== "undefined" ? navigator as Navigator & { deviceMemory?: number } : null;
   const ua = nav?.userAgent ?? "";
-  const mobile = /iPhone|iPad|iPod|Android|Mobile/i.test(ua) || (/Macintosh/.test(ua) && (nav?.maxTouchPoints ?? 0) > 1);
+  const ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && (nav?.maxTouchPoints ?? 0) > 1);
+  const mobile = ios || /Android|Mobile/i.test(ua);
   let floatTargets = false, samples = 0;
   try {
     // a real test: a half-float texture as a framebuffer's colour attachment must be complete
@@ -72,7 +74,7 @@ export function readSignals(renderer: THREE.WebGLRenderer, search: string, perfM
   return {
     param: new URLSearchParams(search).get("quality"),
     software: /swiftshader|llvmpipe|softpipe|software|basic render|mesa offscreen/i.test(gpu),
-    mobile, cores: nav?.hardwareConcurrency ?? 0, memoryGB: typeof nav?.deviceMemory === "number" ? nav.deviceMemory : null,
+    mobile, ios, cores: nav?.hardwareConcurrency ?? 0, memoryGB: typeof nav?.deviceMemory === "number" ? nav.deviceMemory : null,
     floatTargets, perfMode, samples, gpu,
   };
 }
@@ -399,7 +401,8 @@ export class Graphics {
    * curve and grade straight to the screen. `aces` is false for the stylised worlds (they skip the ACES curve). */
   renderPost(scene: THREE.Scene, cams: THREE.Camera[], bloomOn: boolean, aces: boolean, cssSize: THREE.Vector2) {
     const r = this.renderer, W = this.size.x, H = this.size.y, stereo = cams.length === 2;
-    if (!this.sceneRT) this.sceneRT = this.target(W, H, this.samples, true);
+    // 4x multisampling at native scale; above 1.25x the extra pixels already smooth edges, so 2x is enough there
+    if (!this.sceneRT) this.sceneRT = this.target(W, H, r.getPixelRatio() > 1.25 ? Math.min(2, this.samples) : this.samples, true);
     const rt = this.sceneRT;
     if (stereo) {
       const hw = Math.floor(W / 2);
