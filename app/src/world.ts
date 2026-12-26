@@ -637,6 +637,9 @@ export const SKIES: Record<WorldSpec["time"], string[]> = {
 };
 const assets = (): Record<string, string> => ((globalThis as { __EMOTIF_ASSETS?: Record<string, string> }).__EMOTIF_ASSETS ?? {});
 
+/** Ship materials: physically based on the medium and high tiers, Lambert (as before) on the low tier. */
+type ShipMat = THREE.MeshStandardMaterial | THREE.MeshLambertMaterial;
+
 const S = 0.06;           // world units per millimetre for the arm twin
 const PEDESTAL = 6;       // pedestal height (world units)
 const SHOULDER_MM = 126;  // base plate to shoulder joint (firmware ARM_L1_LENGTH_MM)
@@ -776,7 +779,7 @@ export class World {
   private sprayV!: Float32Array;   // per particle: vx, vy, vz, life left
   private shipParts: Record<string, THREE.Object3D> = {};
   private sailBands!: THREE.Group;
-  private hullMat!: THREE.MeshStandardMaterial;
+  private hullMat!: ShipMat;
   private plankPBR: PBRMaps | null = null;
   private reef = 1;
   private shipMode = false;
@@ -1484,7 +1487,13 @@ export class World {
     // physically based materials (graphics.ts): procedural plank colour, normal and roughness maps; the sky's
     // environment map gives the wood its sheen and the iron its glint (medium and high tiers)
     const pbr = this.plankPBR = plankMaps(), planks = this.planks = pbr?.map ?? null;
-    const std = (o: THREE.MeshStandardMaterialParameters) => new THREE.MeshStandardMaterial({ metalness: 0, roughness: 0.8, envMapIntensity: 0.55, ...o });
+    // on the low tier the ship keeps the cheaper Lambert materials it had (colour and plank map only), so a slow
+    // device pays what it paid before
+    const low = !this.gfx || this.gfx.tier === "low";
+    const std = (o: THREE.MeshStandardMaterialParameters): ShipMat => low
+      ? new THREE.MeshLambertMaterial(Object.fromEntries(Object.entries({ color: o.color, emissive: o.emissive, map: o.map, side: o.side })
+        .filter(([, v]) => v !== undefined)) as THREE.MeshLambertMaterialParameters)
+      : new THREE.MeshStandardMaterial({ metalness: 0, roughness: 0.8, envMapIntensity: 0.55, ...o });
     const wood = std({ color: 0x7a5434, emissive: 0x1e140c, roughness: 0.72 });
     const hullWood = std({ color: planks ? 0xd9b899 : 0x7a5434, emissive: 0x1e140c, map: planks, normalMap: pbr?.normalMap ?? null, roughnessMap: pbr?.roughnessMap ?? null, roughness: 1, normalScale: new THREE.Vector2(0.8, 0.8) });
     const hull = new THREE.Mesh(hullG, hullWood);
@@ -1708,16 +1717,19 @@ export class World {
     this.sail.scale.set(billow, this.reef, 1);
     this.sail.position.y = MAST - 0.6 - 1.25 * this.reef;
     const sailC = this.tmpC.set(SAIL_COLOR[name ?? "calm"]);
-    const sm = this.sail.material as THREE.MeshStandardMaterial;
+    const sm = this.sail.material as ShipMat;
     sm.color.lerp(sailC, k);
     // the hull colour multiplies the planking; an Inuit sea gets a seal-skin hull (umiak), so no planks
     const skin = this.myth?.culture === "inuit";
     if (this.planks && (this.hullMat.map === null) !== skin) {
       const P = this.plankPBR;
-      this.hullMat.map = skin ? null : this.planks;
-      this.hullMat.normalMap = skin ? null : P?.normalMap ?? null; this.hullMat.roughnessMap = skin ? null : P?.roughnessMap ?? null;
-      this.hullMat.roughness = skin ? 0.6 : 1;
-      this.hullMat.needsUpdate = true;
+      const H = this.hullMat;
+      H.map = skin ? null : this.planks;
+      if (H instanceof THREE.MeshStandardMaterial) {
+        H.normalMap = skin ? null : P?.normalMap ?? null; H.roughnessMap = skin ? null : P?.roughnessMap ?? null;
+        H.roughness = skin ? 0.6 : 1;
+      }
+      H.needsUpdate = true;
     }
     this.hullMat.color.lerp(this.tmpC2.set(skin ? 0xb79a72 : !this.planks ? (name === "low_mood" ? 0x5e4a38 : 0x7a5434) : name === "low_mood" ? 0x9a8470 : 0xd9b899), k);
     const cul = this.myth?.culture ?? null;
@@ -2415,8 +2427,9 @@ export class World {
   private rockMat: THREE.MeshStandardMaterial | null = null;
   /** Sea rock: photographed rock with its normal map, smooth shading, matte where dry and glossier where wet. */
   private makeRockMat(): THREE.MeshStandardMaterial {
-    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0, normalScale: new THREE.Vector2(1.1, 1.1),
-      roughnessMap: rockRoughnessMap(), envMapIntensity: 0.6 });   // procedural roughness: glossy wet base, matte dry top
+    const pbr = !!this.gfx && this.gfx.tier !== "low";   // procedural roughness: glossy wet base, matte dry top
+    const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: pbr ? 1 : 0.82, metalness: 0, normalScale: new THREE.Vector2(1.1, 1.1),
+      roughnessMap: pbr ? rockRoughnessMap() : null, envMapIntensity: 0.6 });
     this.rockMat = m; this.updateRockMat(); return m;
   }
   private updateRockMat() {
