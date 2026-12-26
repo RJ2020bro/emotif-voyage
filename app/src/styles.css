@@ -724,5 +724,9 @@ input[type=checkbox] { width: 22px; height: 22px; flex: none; }
 }
 /* landscape phones: the same, centred and narrower, so the sea stays open on both sides */
 @media (max-height: 500px) and (pointer: coarse) and (min-width: 701px) {
-  body .stage .mind-hud { left: 50%; right: auto; transform: translateX(-50%); width: min(560px, calc(100% - 24px)); }
+  body .stage .mind-hud { left: 50%; right: auto; transform: translateX(-50%); width: min(640px, calc(100% - 24px)); row-gap: 4px; padding: 6px 10px; }
+  body .stage .mind-hud .mind-hint { flex: 1 1 200px; text-align: left; }   /* two rows: the bar and hint, then the helm */
 }
+/* every size: a course's label never breaks over two lines (the hint gives way instead) */
+.mind-hud .helm { flex: none; }
+.mind-hud .helm span { white-space: nowrap; }
