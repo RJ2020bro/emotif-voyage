@@ -726,6 +726,29 @@ def check_devices(browser, errors, port):
     print("devices OK: headset viewer follows relay messages (malformed ones clipped), sea story card, phone motion look and split screen, steady control")
 
 
+def check_graphics_medium(browser, errors, port):
+    """The HDR path on a pinned medium tier (CI renders in software, which would otherwise pick the low tier):
+    no page errors, the post pass on, and a frame that is neither black nor blank."""
+    import io
+    import numpy as np
+    from PIL import Image
+    page = new_page(browser, errors, viewport={"width": 1280, "height": 800})
+    page.goto(f"http://127.0.0.1:{port}/index.html?voyage&quality=medium")
+    wait(page, "window.emotif && window.emotif.world.ok && document.body.classList.contains('voyage')", 30, "voyage shell (medium tier)")
+    page.click("#voyBegin")
+    wait(page, "document.getElementById('voyStart').hidden", 5, "begin")
+    g = page.evaluate("window.emotif.world.graphics")
+    assert g and g["tier"] == "medium" and g["pinned"] and g["post"] and g["pbr"], f"medium tier with the post pass: {g}"
+    page.wait_for_timeout(1500)
+    box = page.locator("canvas.world-canvas").first.bounding_box()
+    clip = {"x": box["x"] + box["width"] * 0.3, "y": box["y"] + box["height"] * 0.3, "width": box["width"] * 0.4, "height": box["height"] * 0.35}
+    img = np.asarray(Image.open(io.BytesIO(page.screenshot(clip=clip, timeout=120000))).convert("RGB"), dtype=float)
+    assert img.mean() > 10 and img.std() > 3, f"medium tier frame looks black or blank (mean {img.mean():.1f}, std {img.std():.1f})"
+    assert page.evaluate("window.emotif.world.graphics.post"), "the post pass stays on (pinned tier)"
+    page.close()
+    print(f"graphics OK: ?quality=medium draws through the HDR post pass (mean {img.mean():.0f}, std {img.std():.0f}), no page errors")
+
+
 def run_without_server(browser, errors):
     """As a published artifact: one static file, no backend."""
     handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=os.path.join(ROOT, "web"))
@@ -757,6 +780,7 @@ def run_without_server(browser, errors):
     page.close()
     check_voyage(browser, errors, httpd.server_address[1])
     check_devices(browser, errors, httpd.server_address[1])
+    check_graphics_medium(browser, errors, httpd.server_address[1])
     httpd.shutdown()
     print("browser-only mode OK (no server), booth demo OK")
 

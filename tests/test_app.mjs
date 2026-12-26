@@ -832,4 +832,98 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
   console.log("imprints OK: kinds by state, dwell timing and reset, spacing, cap, stored marks validated");
 }
 
+// ---------------------------------------------------------------- graphics: tier pick and the quality governor
+{
+  const Gx = require(join(D, "graphics.cjs"));
+  const sig = (o) => ({ param: null, software: false, mobile: false, ios: false, headset: false, cores: 8, memoryGB: 8, floatTargets: true, perfMode: false, ...o });
+  assert.deepEqual(Gx.pickTier(sig({})), { tier: "high", pinned: false });
+  assert.equal(Gx.pickTier(sig({ cores: 2 })).tier, "medium");
+  assert.equal(Gx.pickTier(sig({ mobile: true, ios: true, cores: 2, memoryGB: null })).tier, "medium", "iPhone: capped core count ignored");
+  assert.equal(Gx.pickTier(sig({ mobile: true, memoryGB: 2 })).tier, "low");
+  assert.equal(Gx.pickTier(sig({ headset: true })).tier, "medium", "VR headsets get the medium material path");
+  assert.equal(Gx.pickTier(sig({ perfMode: true })).tier, "low", "performance mode is seen by the tier pick");
+  assert.equal(Gx.pickTier(sig({ software: true })).tier, "low");
+  assert.equal(Gx.pickTier(sig({ floatTargets: false })).tier, "low", "no half-float targets: no HDR pass");
+  assert.deepEqual(Gx.pickTier(sig({ param: "medium", software: true })), { tier: "medium", pinned: true });
+  assert.deepEqual(Gx.pickTier(sig({ param: "high", floatTargets: false })), { tier: "low", pinned: true });
+  assert.deepEqual(Gx.effectLadder("high", false, true), [{ post: false, bloom: false, refl: 0 }], "performance mode: the plain render only");
+
+  const tag = (r) => `${r.post ? "P" : "-"}${r.bloom ? "B" : "-"}${r.refl ? "R" : "-"}@${r.pr}${r.near ? "n" : ""}`;
+  const phone = Gx.buildLadder(Gx.effectLadder("medium", false, false), 1.5, true);
+  assert.equal(phone.rungs.map(tag).join(" "), "PBR@1.5 PBR@1.27 PBR@1.08 PBR@1 PB-@1 P--@1 P--@0.8 ---@0.8 ---@0.64 ---@0.6 ---@0.6n ---@0.45n");
+  assert.equal(tag(phone.rungs[phone.start]), "PBR@1", "start modest at 1x with every effect");
+  const desk = Gx.buildLadder(Gx.effectLadder("high", false, false), 2, false);
+  assert.equal(desk.rungs.slice(desk.start).map(tag).join(" "), "PBR@1 PB-@1 P--@1 ---@1 ---@0.8 ---@0.64 ---@0.6 ---@0.6n ---@0.45n");
+  for (const [m, hz] of [[1 / 30, 30], [1 / 60, 60], [0.0111, 90], [1 / 120, 120], [0.025, 60], [0.04, 60], [0.2, 60]]) assert.equal(Math.round(1 / Gx.snapInterval(m)), hz, `snap ${m}`);
+
+  // a frame-time model: the GPU cost of a rung, presented on the display's next vsync (or a cap)
+  const costOf = (base) => (r) => base * r.pr * r.pr + (r.post ? 0.001 : 0) + (r.bloom ? 0.0015 : 0) + (r.refl ? 0.003 : 0);
+  function run(gov, seconds, interval, cost, opts = {}) {
+    const log = [];
+    let t = 0, n = 0;
+    while (t < seconds) {
+      let dt = Math.ceil((cost(gov.rung) - 1e-9) / interval) * interval;
+      if (opts.jitter) dt += (n % 7 === 3 ? interval : 0);
+      if (opts.spikeEvery && n > 0 && n % opts.spikeEvery === 0) dt = 0.3;
+      const r = gov.tick(dt, opts.same);
+      if (r) log.push(`${r}:${tag(gov.rung)}`);
+      t += dt; n++;
+    }
+    return log;
+  }
+  const fresh = (L = phone) => new Gx.Governor(L.rungs, L.start);
+
+  // iPhone in Low Power Mode: steady 30 fps from the start is the cap, not slowness: nothing is shed
+  let g = fresh();
+  let log = run(g, 120, 1 / 30, costOf(0.008));
+  assert.equal(Math.round(1 / g.baseline), 30);
+  assert.deepEqual(log.slice(0, 2).map(x => x.split(":")[0]), ["probe", "probe"], `one-second warm-up probe: ${log}`);
+  assert.ok(!log.some(x => x.startsWith("shed")), `30 fps cap must not shed: ${log}`);
+  assert.ok(g.rung.post && g.rung.bloom && g.rung.refl && g.rung.pr === 1, `every effect kept at 30 fps, no supersampling: ${tag(g.rung)}`);
+  // a 90 Hz screen with headroom: stays put (and may supersample)
+  g = fresh(); log = run(g, 120, 1 / 90, costOf(0.004));
+  assert.equal(Math.round(1 / g.baseline), 90);
+  assert.ok(g.rung.post && g.rung.bloom && g.rung.refl && g.rung.pr >= 1, `90 Hz keeps every effect: ${tag(g.rung)} ${log}`);
+  // a real GPU overload on a 60 Hz phone: one step at a time, in ladder order, until frames fit
+  g = fresh(); log = run(g, 12, 1 / 60, costOf(0.016));
+  // (it ran at a steady 30 fps: the warm-up probe found that 60 is possible without the post pass)
+  assert.equal(Math.round(1 / g.baseline), 60);
+  assert.deepEqual(log.filter(x => !x.startsWith("probe")).slice(0, 3), ["shed:PB-@1", "shed:P--@1", "shed:P--@0.8"], `overload order: ${log}`);
+  assert.ok(costOf(0.016)(g.rung) <= 1 / 60 + 1e-9, `ends on a rung that fits: ${tag(g.rung)}`);
+  // recovery: the load goes away (a heavy scene left behind) and the effects come back
+  log = run(g, 240, 1 / 60, costOf(0.003));
+  assert.ok(g.rung.post && g.rung.bloom && g.rung.refl, `recovered: ${tag(g.rung)} ${log}`);
+  // no oscillation: a load right at the edge of one step sheds and raises it at most twice, then it stays off
+  g = fresh(); log = run(g, 600, 1 / 60, costOf(0.0125));
+  const sheds = log.filter(x => x === "shed:PB-@1").length;
+  assert.ok(sheds >= 1 && sheds <= 2, `edge step shed ${sheds} times: ${log}`);
+  assert.ok(log.length <= 6, `no ping-pong over 10 minutes: ${log}`);
+  assert.equal(tag(g.rung), "PB-@1");
+  // Low Power Mode switched on mid-session: one shed is tried, nothing changes, so it is a cap: the step comes back
+  g = fresh(); run(g, 30, 1 / 60, costOf(0.003));
+  log = run(g, 60, 1 / 30, costOf(0.003));
+  assert.equal(Math.round(1 / g.baseline), 30, `cap adopted: ${log}`);
+  assert.ok(log.some(x => x.startsWith("probe")) && g.rung.post && g.rung.bloom && g.rung.refl, `effects kept after the cap probe: ${tag(g.rung)} ${log}`);
+  // lone long frames (shader compiles, GC) and a hidden tab are ignored
+  g = fresh(); log = run(g, 120, 1 / 60, costOf(0.003), { spikeEvery: 150 });
+  assert.ok(!log.some(x => x.startsWith("shed")), `spikes must not shed: ${log}`);
+  g = fresh(); run(g, 10, 1 / 60, costOf(0.003)); assert.equal(g.tick(8), null); assert.equal(g.tick(0.3), null);
+  // a crawling page (software GL at about one frame a second): no ten-frame warm-up wait, every frame counts
+  const lowL = Gx.buildLadder(Gx.effectLadder("low", false, false), 1, false);
+  g = new Gx.Governor(lowL.rungs, lowL.start);
+  for (let tt = 0; tt < 20; tt += 0.8) g.tick(0.8);
+  assert.equal(tag(g.rung), "---@0.45n", "a crawling page reaches the last resort");
+  // phone VR draws no reflection: shedding it would change nothing, so that noop step is skipped
+  const same = (a, b) => a.post === b.post && a.bloom === b.bloom && a.pr === b.pr && a.near === b.near;
+  g = fresh(); log = run(g, 20, 1 / 60, costOf(0.0125), { same });
+  assert.equal(log.filter(x => !x.startsWith("probe"))[0], "shed:P--@1", `stereo skips the reflection step: ${log}`);
+  // a new ladder (performance mode off again) starts over at its start and can climb the scale steps
+  g = fresh(); run(g, 60, 1 / 60, costOf(0.016));
+  g.reset(phone.rungs, phone.start);
+  assert.equal(g.level, phone.start);
+  log = run(g, 120, 1 / 60, costOf(0.002));
+  assert.ok(g.level < phone.start, `climbs above 1x when there is headroom: ${tag(g.rung)} ${log}`);
+  console.log("graphics OK: tier pick, ladders, display-rate baseline (30 fps cap and 90 Hz kept), overload sheds in order, recovery, no oscillation, mid-session cap, spikes ignored, crawling page steps down, stereo noop skipped");
+}
+
 console.log("all app tests passed");
