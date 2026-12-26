@@ -3456,7 +3456,7 @@ export class World {
     const tint = (c: THREE.Color, out: THREE.Color, k: number) => { const l = Math.max(1e-3, (c.r + c.g + c.b) / 3); out.setRGB(0.5 + k * (c.r / l - 1), 0.5 + k * (c.g / l - 1), 0.5 + k * (c.b / l - 1)); };
     tint(U.uTop.value, G.grade.shadowTint, 0.3); tint(U.uSunColor.value, G.grade.highTint, 0.3);
     G.grade.vignette = stereo ? 0.1 : 0.22;
-    G.bloom.strength = 0.5 + 0.35 * U.uNight.value;
+    G.bloom.strength = 0.4 + 0.4 * U.uNight.value;
     const size = r.getSize(new THREE.Vector2());
     if (stereo) { this.updateStereoCams(); G.renderPost(this.scene, [this.stereo.cameraL, this.stereo.cameraR], f.bloom, natural, size); }
     else G.renderPost(this.scene, [this.camera], f.bloom, natural, size);
@@ -3479,7 +3479,7 @@ export class World {
     const d = U.uSunDir.value;
     const key = `${q(U.uTop.value)}|${q(U.uHorizon.value)}|${q(U.uSunColor.value)}|${Math.round(d.x * 10)},${Math.round(d.y * 10)},${Math.round(d.z * 10)}|${U.uSkyOn.value}|${(U.tSky.value as THREE.Texture).id}|${Math.round(U.uNight.value * 10)}|${Math.round(U.uSkyMix.value * 10)}`;
     const post = U.uPost.value;
-    const tex = G.updateEnv(this.envSky, key, force ? 0 : 5, () => { U.uPost.value = 1; }, () => { U.uPost.value = post; });
+    const tex = G.updateEnv(this.envSky, key, force ? 0 : G.tier === "high" ? 5 : 12, () => { U.uPost.value = 1; }, () => { U.uPost.value = post; });
     if (tex && this.scene.environment !== tex) this.scene.environment = tex;
   }
 

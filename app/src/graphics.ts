@@ -234,7 +234,7 @@ export class Graphics {
     split: 0.06, vignette: 0.22,
   };
   /** Bloom: threshold and knee in linear HDR (ordinary lit surfaces stay below), strength of the glow. */
-  bloom = { threshold: 1.7, knee: 0.6, strength: 0.55 };
+  bloom = { threshold: 2.0, knee: 0.7, strength: 0.45 };
 
   constructor(private renderer: THREE.WebGLRenderer, search: string, perfMode: boolean) {
     const s = readSignals(renderer, search, perfMode);
