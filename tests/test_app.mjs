@@ -907,7 +907,12 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
   // lone long frames (shader compiles, GC) and a hidden tab are ignored
   g = fresh(); log = run(g, 120, 1 / 60, costOf(0.003), { spikeEvery: 150 });
   assert.ok(!log.some(x => x.startsWith("shed")), `spikes must not shed: ${log}`);
-  g = fresh(); run(g, 10, 1 / 60, costOf(0.003)); assert.equal(g.tick(5), null); assert.equal(g.tick(0.3), null);
+  g = fresh(); run(g, 10, 1 / 60, costOf(0.003)); assert.equal(g.tick(8), null); assert.equal(g.tick(0.3), null);
+  // a crawling page (software GL at about one frame a second): no ten-frame warm-up wait, every frame counts
+  const lowL = Gx.buildLadder(Gx.effectLadder("low", false, false), 1, false);
+  g = new Gx.Governor(lowL.rungs, lowL.start);
+  for (let tt = 0; tt < 20; tt += 0.8) g.tick(0.8);
+  assert.equal(tag(g.rung), "---@0.45n", "a crawling page reaches the last resort");
   // phone VR draws no reflection: shedding it would change nothing, so that noop step is skipped
   const same = (a, b) => a.post === b.post && a.bloom === b.bloom && a.pr === b.pr && a.near === b.near;
   g = fresh(); log = run(g, 20, 1 / 60, costOf(0.0125), { same });
@@ -918,7 +923,7 @@ function runEngine(channels, model, seconds, va, artifactsEvery = 0) {
   assert.equal(g.level, phone.start);
   log = run(g, 120, 1 / 60, costOf(0.002));
   assert.ok(g.level < phone.start, `climbs above 1x when there is headroom: ${tag(g.rung)} ${log}`);
-  console.log("graphics OK: tier pick, ladders, display-rate baseline (30 fps cap and 90 Hz kept), overload sheds in order, recovery, no oscillation, mid-session cap, spikes ignored, stereo noop skipped");
+  console.log("graphics OK: tier pick, ladders, display-rate baseline (30 fps cap and 90 Hz kept), overload sheds in order, recovery, no oscillation, mid-session cap, spikes ignored, crawling page steps down, stereo noop skipped");
 }
 
 console.log("all app tests passed");

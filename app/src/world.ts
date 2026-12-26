@@ -3484,7 +3484,7 @@ export class World {
   }
   private drawSig = "";
   private lastAdapt = -1;
-  /** Time since the last frame the governor saw (unclamped, so a long stall or a hidden tab is recognised). */
+  /** Time since the last frame the governor saw (unclamped: a slow software-GL frame counts in full). */
   private rawDt(t: number): number { const d = this.lastAdapt < 0 ? 0 : (t - this.lastAdapt) / 1000; this.lastAdapt = t; return d; }
   private frameBody(t: number) {
     const dt = Math.max(0, Math.min(0.25, (t - this.last) / 1000));
@@ -3495,8 +3495,9 @@ export class World {
     this.cur.v = slewToward(this.cur.v, this.target.v, dt);
     this.cur.a = slewToward(this.cur.a, this.target.a, dt);
     const vr = this.inVR;
-    if (!vr && (!this.host || this.host.clientWidth === 0 || document.hidden)) return;   // view not on screen
-    if (this.paused && t - this.lastRender < 1000) return;   // ~1 fps while hidden behind a card
+    // (frames not drawn are not frame times: the governor's clock starts again on the next frame drawn)
+    if (!vr && (!this.host || this.host.clientWidth === 0 || document.hidden)) { this.lastAdapt = -1; return; }   // view not on screen
+    if (this.paused && t - this.lastRender < 1000) { this.lastAdapt = -1; return; }   // ~1 fps while hidden behind a card
     if (this.mode === "world") {
       this.updateWorld(dt, motion);
       this.streamChunks(this.chunks.size < 9 ? 40 : 6);
@@ -3506,6 +3507,7 @@ export class World {
     const sig = `${this.mode}|${this.phoneMode}|${vr}|${this.paused}`;
     if (sig !== this.drawSig) { this.drawSig = sig; this.qualityGrace(); this.applyRung(false); }
     if (!this.paused && !vr) this.adapt(this.rawDt(t));   // the headset sets its own resolution
+    else this.lastAdapt = -1;
     this.lastRender = t;
     this.draw(vr, dt);
   }

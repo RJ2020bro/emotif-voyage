@@ -176,7 +176,8 @@ export type GovernorOptions = { grace?: number; warm?: number; capInterval?: num
  *   that misses every other vsync. A one-second probe on a cheap rung (no post pass) tells them apart: faster
  *   there means the GPU, and shedding goes on; the same means a cap, which becomes the baseline (kept as normal).
  *   This runs at the end of the warm-up and, at most every 30 s, when a steady slower rate appears mid-session.
- * - Single long frames (a compile, a GC) are ignored; a gap over a second (a hidden tab) restarts the grace.
+ * - Single long frames (a compile, a GC) are ignored; a gap over 5 s (a stall) restarts the grace. Frames the
+ *   caller didn't draw (a hidden tab) are not passed in at all.
  * - Each decision is one step; noop steps (say the reflection in phone VR, which draws none) are skipped.
  * - A step dropped twice is never raised again this session; nothing is raised above the start except the
  *   render-scale steps above 1x. */
@@ -248,7 +249,7 @@ export class Governor {
    * now (a noop step). Returns "shed", "raise" or "probe" (a probe started or ended) when the level changed. */
   tick(dt: number, same?: (a: Rung, b: Rung) => boolean): "shed" | "raise" | "probe" | null {
     if (!(dt > 0)) return null;
-    if (dt > 1) { const was = this.probe; this.grace(2); return was ? "probe" : null; }
+    if (dt > 5) { const was = this.probe; this.grace(2); return was ? "probe" : null; }   // a stall, not a frame
     if (this.graceLeft > 0) { this.graceLeft -= dt; return null; }
     this.sinceProbe += dt;
     const P = this.probe;
@@ -266,7 +267,9 @@ export class Governor {
     }
     if (!this.baseline) {
       this.warmSamples.push(dt); this.warmT += dt;
-      if (this.warmT >= this.warmFor && this.warmSamples.length >= 10) {
+      // (a crawling page, ~10 fps or worse, is clearly no cap: it needn't wait for ten frames)
+      const n = this.warmSamples.length;
+      if ((this.warmT >= this.warmFor && n >= 10) || (n >= 3 && median(this.warmSamples) > 0.1)) {
         const iv = snapInterval(median(this.warmSamples));
         this.warmSamples = [];
         if (iv > 1.05 / 60 && this.startProbe(iv, true)) return "probe";
