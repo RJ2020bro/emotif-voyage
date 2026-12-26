@@ -707,3 +707,22 @@ input[type=checkbox] { width: 22px; height: 22px; flex: none; }
   .stage-tools .btn, .mind-hud, body.voyage .voy-menu { background: rgba(10, 13, 18, .8); }
   .myth-card { background: rgba(9, 12, 17, .9); }
 }
+
+/* phones (portrait 375-430 px, and landscape): the brain-control line spans the width and wraps, with the helm's
+   three courses as one row of equal, finger-sized buttons, so Port / Full sail / Starboard never run off screen */
+@media (max-width: 700px), (max-height: 500px) and (pointer: coarse) {
+  body .stage .mind-hud { left: max(12px, env(safe-area-inset-left, 0px)); right: max(12px, env(safe-area-inset-right, 0px)); transform: none;
+    max-width: none; flex-wrap: wrap; justify-content: center; gap: 6px 10px; padding: 8px 10px; border-radius: 18px;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px)); }
+  body .stage .mind-hud .mind-label { min-width: 0; }
+  body .stage .mind-hud .mind-bar { flex: 1 1 120px; width: auto; max-width: 220px; }
+  body .stage .mind-hud .mind-hint { flex: 1 1 100%; min-width: 0; text-align: center; line-height: 1.35; }
+  body .stage .mind-hud .stage-name { max-width: 100%; }
+  body .stage .mind-hud .helm { flex: 1 1 100%; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  body .stage .mind-hud .helm span { display: flex; align-items: center; justify-content: center; min-height: 44px; padding: 6px 4px;
+    font-size: 14px; text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border-radius: 10px; }
+}
+/* landscape phones: the same, centred and narrower, so the sea stays open on both sides */
+@media (max-height: 500px) and (pointer: coarse) and (min-width: 701px) {
+  body .stage .mind-hud { left: 50%; right: auto; transform: translateX(-50%); width: min(560px, calc(100% - 24px)); }
+}

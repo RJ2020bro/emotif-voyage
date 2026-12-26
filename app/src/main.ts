@@ -204,6 +204,8 @@ class App {
     this.buildShell();
     try { const t = store.get<unknown>("yokeTrace", null); if (t) this.yoke.load(parseTrace(t)); } catch { /* damaged stored trace: ignore */ }
     this.world.reducedMotion = store.get("reducedMotion", window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false);
+    // performance mode before init: the quality tier, the canvas and the ship's materials are chosen from it
+    this.world.performanceMode = store.get("perfMode", false);
     if (!this.world.init()) {
       document.querySelectorAll(".viewport").forEach(v => v.append(h("div", { class: "nogl" }, "This browser can't run WebGL, so the 3-D world is off. Decoding, charts and arm control still work.")));
       $("worldStatus").textContent = "The inner world needs WebGL, which this browser doesn't have.";
@@ -213,7 +215,6 @@ class App {
       if (saved) this.world.setSpec(validateSpec(saved));
       this.world.explore = store.get("explore", true);
       this.world.interactive = store.get("worldMind", true);
-      this.world.performanceMode = store.get("perfMode", false);
       this.world.onInteract = (type, info) => {
         this.marker(`mind_${type}`, info);
         const said: Record<string, string> = { dodge: "Steered clear", hit: "Hit the rocks", calm: "Calmer", lift: "Lantern lit", place: "Beacon lit",

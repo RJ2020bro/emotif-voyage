@@ -16,7 +16,7 @@ import { CLEAR_RADIUS, CLEAR_SEC, Dwell, Isles, isCalm, parseImprints, type Impr
 import { imprintGeometry } from "./isles3d";
 import { CHUNK, REGION, LANDMARK_INFO, Terrain, buildChunk, type ChunkGeometry, type ChunkMood, type Culture, type Landmark } from "./terrain";
 import { DEFAULT_SPEC, validateSpec, type Weather, type WorldSpec } from "./worldspec";
-import { Graphics, POST_UNIFORMS, clothMaps, displayReferred, glow, instanced, instancedGlow, plankMaps, rockRoughnessMap, trs, type PBRMaps } from "./graphics";
+import { Graphics, POST_UNIFORMS, clothMaps, displayReferred, glow, instanced, instancedGlow, pickTier, plankMaps, probeSignals, rockRoughnessMap, trs, type PBRMaps } from "./graphics";
 
 const PAL = { // [sky top, horizon, ground low, ground high, accent]
   happy: ["#4c86c9", "#f6d3a1", "#7c9a52", "#c9c27a", "#f2a541"],
@@ -255,7 +255,7 @@ void main() {
       col *= 1.0 - 0.22 * (1.0 - smoothstep(0.0, 0.02 + fwidth(e) * 1.5, e));
     }
   }
-  if (kind == 2.0) col = mix(col, base * 1.4, clamp(0.45 + 0.55 * uGlow, 0.0, 1.0));
+  if (kind == 2.0) col = mix(col, base * 1.4 * (1.0 + 0.9 * uPost), clamp(0.45 + 0.55 * uGlow, 0.0, 1.0));   // brighter under the HDR pass: it blooms
   if (uNeon > 0.5) {
     vec2 gp = vWorld.xz * 0.25;
     vec2 g = abs(fract(gp - 0.5) - 0.5) / max(fwidth(gp), vec2(1e-4));
@@ -264,7 +264,7 @@ void main() {
     float cy = vWorld.y * 0.25;
     float cl = (1.0 - min(abs(fract(cy - 0.5) - 0.5) / max(fwidth(cy), 1e-4), 1.0)) * 0.4 * near;
     float rim = pow(1.0 - abs(dot(n, normalize(cameraPosition - vWorld))), 3.0);
-    col = col * 0.6 + uAccent * (max(line, cl) * 0.95 + rim * 0.3);
+    col = col * 0.6 + uAccent * (max(line, cl) * 0.95 * (1.0 + 1.6 * uPost) + rim * 0.3);   // the grid lines bloom under the HDR pass
   }
   gl_FragColor = vec4(grade(mix(col, uFogColor, max(fogF(vWorld), farF(vWorld)))), 1.0);
   #include <colorspace_fragment>
@@ -318,12 +318,12 @@ void main() {
       if (uSkyMix > 0.001) photo = mix(photo, refl * (0.45 + 1.1 * dot(photo, vec3(0.2126, 0.7152, 0.0722))), uSkyMix);
       refl = mix(refl, photo, smoothstep(0.01, 0.08, r.y));
     }
-    if (uReflOn > 0.5) {                           // planar reflection: the islands and the ship mirrored in the sea
+    if (uReflOn > 0.001) {                         // planar reflection: the islands and the ship mirrored in the sea (faded by uReflOn)
       vec4 rc = uReflMat * vec4(vWorld, 1.0);
       vec2 ruv = rc.xy / rc.w + d * uWave * 0.05 * (1.0 - smoothstep(40.0, 320.0, dist));   // the waves bend it
       vec4 pr = texture2D(tRefl, ruv);
       float edge = smoothstep(0.0, 0.03, ruv.x) * smoothstep(1.0, 0.97, ruv.x) * smoothstep(0.0, 0.03, ruv.y) * smoothstep(1.0, 0.97, ruv.y);
-      refl = refl * (1.0 - pr.a * edge) + pr.rgb * edge;
+      refl = mix(refl, refl * (1.0 - pr.a * edge) + pr.rgb * edge, uReflOn);
     }
     float fres = 0.02 + 0.98 * pow(1.0 - max(dot(nf, v), 0.0), 5.0);
     refl *= 0.9;                                   // a rough sea reflects a little less than a mirror
@@ -683,16 +683,13 @@ export class World {
     this.perf = on;
     this.maxPR = on ? Math.min(this.baseMaxPR, 0.75) : this.baseMaxPR;
     this.radius = on ? Math.min(RADIUS, 2) : RADIUS;
-    this.gfx?.setPerformanceMode(on);
-    if (this.ok && this.pr > this.maxPR) { this.pr = this.maxPR; this.renderer.setPixelRatio(this.pr); this.resize(); }
+    // the plain render and the Lambert ship: the governor's ladder is rebuilt without any effect to raise again
+    if (this.ok && this.gfx) { this.gfx.configure(this.maxPR, on); this.applyPBR(this.gfx.pbr); this.applyRung(true); }
   }
   private pr = 1;
   /** Quality tier, effects and the governor that sheds them (graphics.ts). */
   private gfx: Graphics | null = null;
   get graphics() { return this.gfx?.state ?? null; }
-  private frameEma = 1 / 60;
-  private slowFor = 0;
-  private fastFor = 0;
   private dummy = new THREE.Object3D();
 
   // inner world
@@ -781,6 +778,29 @@ export class World {
   private sailBands!: THREE.Group;
   private hullMat!: ShipMat;
   private plankPBR: PBRMaps | null = null;
+  /** Each ship material's twin (physically based <-> Lambert), for switching with performance mode. */
+  private shipTwins = new Map<THREE.Material, ShipMat>();
+  private rockRough: THREE.Texture | null = null;
+  /** Physically based ship and rock materials on or off (performance mode switches them at run time). */
+  private applyPBR(on: boolean) {
+    if (this.ship) this.ship.traverse(o => {
+      const m = o as THREE.Mesh;
+      if (!(m instanceof THREE.Mesh) || Array.isArray(m.material)) return;
+      const cur = m.material as ShipMat, tw = this.shipTwins.get(cur);
+      if (!tw || (cur instanceof THREE.MeshStandardMaterial) === on) return;
+      tw.color.copy(cur.color); tw.emissive.copy(cur.emissive); tw.map = cur.map; tw.needsUpdate = true;
+      if (tw instanceof THREE.MeshStandardMaterial) {   // the hull's skin / planks state (updateShipLook) follows the map
+        const P = this.plankPBR, planked = !!tw.map && tw.map === this.planks;
+        if (tw.normalMap === P?.normalMap || tw.roughnessMap === P?.roughnessMap || planked) {
+          tw.normalMap = planked ? P?.normalMap ?? null : null; tw.roughnessMap = planked ? P?.roughnessMap ?? null : null; tw.roughness = planked ? 1 : tw.roughness;
+        }
+      }
+      m.material = tw;
+      if (cur === this.hullMat) this.hullMat = tw;
+    });
+    const r = this.rockMat;
+    if (r) { r.roughnessMap = on ? (this.rockRough ??= rockRoughnessMap()) : null; r.roughness = on ? 1 : 0.82; r.needsUpdate = true; }
+  }
   private reef = 1;
   private shipMode = false;
   private hemi!: THREE.HemisphereLight;
@@ -834,8 +854,13 @@ export class World {
   private moodDisc!: THREE.Mesh;
 
   init(): boolean {
+    // quality tier from device signals (or ?quality=low|medium|high), read from a throwaway context first: a
+    // canvas that will show the HDR post pass needs no multisampling of its own (the post pass resolves its own
+    // multisampled target); the plain render (low tier, performance mode) keeps the multisampled canvas
+    const sig = probeSignals(location.search, this.perf);
+    const canvasAA = pickTier(sig).tier === "low";
     try {
-      this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: "high-performance" });
+      this.renderer = new THREE.WebGLRenderer({ antialias: canvasAA, powerPreference: "high-performance" });
     } catch {
       return false;
     }
@@ -843,13 +868,14 @@ export class World {
     // ~1.6x the pixels for little gain. Without multisampling (high-DPI screens) allow a little more.
     // High-DPI phones now multisample too (rope, mast and horizon edges were visibly stair-stepped without it), and get
     // up to 1.5x render scale so the water is not soft; adapt() still drops the scale if frames slow down.
-    const dpr = window.devicePixelRatio || 1, msaa = !!this.renderer.getContext().getContextAttributes()?.antialias;
-    // quality tier from device signals (or ?quality=low|medium|high): it caps the render scale at 2 / 1.5 / 1
-    this.gfx = new Graphics(this.renderer, location.search, this.perf);
+    // the tier caps the render scale at 2 / 1.5 / 1; edges are multisampled either by the canvas or by the HDR target
+    this.gfx = new Graphics(this.renderer, sig);
+    const dpr = window.devicePixelRatio || 1, msaa = !!this.renderer.getContext().getContextAttributes()?.antialias || (!canvasAA && sig.samples > 0);
     Object.assign(this.U, this.gfx.reflU);
     this.baseMaxPR = Math.min(msaa ? (dpr >= 2 ? 1.5 : 1) : Math.min(dpr, 1.25), this.gfx.prCap());
     this.maxPR = this.perf ? Math.min(this.baseMaxPR, 0.75) : this.baseMaxPR;
-    this.pr = Math.min(this.maxPR, 1);         // start modest; adapt() raises it when frames are fast
+    this.gfx.configure(this.maxPR, this.perf);
+    this.pr = this.gfx.gov.rung.pr;            // start modest (at most 1x); the governor raises it when frames are fast
     this.renderer.setPixelRatio(this.pr);
     this.startWorker();
     const el = this.renderer.domElement;
@@ -908,6 +934,7 @@ export class World {
     this.updateEnv(true);   // before warmUp, so the PBR materials compile with the environment map they will use
     this.warmUp();
     this.gfx.warm();
+    this.applyRung(true);
     // VR: the camera rides a rig; on a headset the rig stands you on the deck and your head moves the view
     this.renderer.xr.enabled = true;
     this.scene.add(this.rig);
@@ -1487,13 +1514,16 @@ export class World {
     // physically based materials (graphics.ts): procedural plank colour, normal and roughness maps; the sky's
     // environment map gives the wood its sheen and the iron its glint (medium and high tiers)
     const pbr = this.plankPBR = plankMaps(), planks = this.planks = pbr?.map ?? null;
-    // on the low tier the ship keeps the cheaper Lambert materials it had (colour and plank map only), so a slow
-    // device pays what it paid before
-    const low = !this.gfx || this.gfx.tier === "low";
-    const std = (o: THREE.MeshStandardMaterialParameters): ShipMat => low
-      ? new THREE.MeshLambertMaterial(Object.fromEntries(Object.entries({ color: o.color, emissive: o.emissive, map: o.map, side: o.side })
-        .filter(([, v]) => v !== undefined)) as THREE.MeshLambertMaterialParameters)
-      : new THREE.MeshStandardMaterial({ metalness: 0, roughness: 0.8, envMapIntensity: 0.55, ...o });
+    // on the low tier (and in performance mode) the ship keeps the cheaper Lambert materials it had (colour and
+    // plank map only), so a slow device pays what it paid before; each material has both twins (applyPBR swaps)
+    const pbrOn = !!this.gfx && this.gfx.pbr;
+    const std = (o: THREE.MeshStandardMaterialParameters): ShipMat => {
+      const s = new THREE.MeshStandardMaterial({ metalness: 0, roughness: 0.8, envMapIntensity: 0.55, ...o });
+      const l = new THREE.MeshLambertMaterial(Object.fromEntries(Object.entries({ color: o.color, emissive: o.emissive, map: o.map, side: o.side })
+        .filter(([, v]) => v !== undefined)) as THREE.MeshLambertMaterialParameters);
+      this.shipTwins.set(s, l); this.shipTwins.set(l, s);
+      return pbrOn ? s : l;
+    };
     const wood = std({ color: 0x7a5434, emissive: 0x1e140c, roughness: 0.72 });
     const hullWood = std({ color: planks ? 0xd9b899 : 0x7a5434, emissive: 0x1e140c, map: planks, normalMap: pbr?.normalMap ?? null, roughnessMap: pbr?.roughnessMap ?? null, roughness: 1, normalScale: new THREE.Vector2(0.8, 0.8) });
     const hull = new THREE.Mesh(hullG, hullWood);
@@ -1906,6 +1936,7 @@ export class World {
 
   /** Replace the inner world. The explorer stays where it is if there is land there. */
   setSpec(spec: WorldSpec) {
+    this.qualityGrace();   // a new world builds and streams in: not a measure of the device
     this.specV = validateSpec(spec);
     this.terrain = new Terrain(this.specV);
     for (const c of this.chunks.values()) { this.scene.remove(c.mesh); c.mesh.geometry.dispose(); }
@@ -2427,9 +2458,9 @@ export class World {
   private rockMat: THREE.MeshStandardMaterial | null = null;
   /** Sea rock: photographed rock with its normal map, smooth shading, matte where dry and glossier where wet. */
   private makeRockMat(): THREE.MeshStandardMaterial {
-    const pbr = !!this.gfx && this.gfx.tier !== "low";   // procedural roughness: glossy wet base, matte dry top
+    const pbr = !!this.gfx && this.gfx.pbr;   // procedural roughness: glossy wet base, matte dry top
     const m = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: pbr ? 1 : 0.82, metalness: 0, normalScale: new THREE.Vector2(1.1, 1.1),
-      roughnessMap: pbr ? rockRoughnessMap() : null, envMapIntensity: 0.6 });
+      roughnessMap: pbr ? (this.rockRough ??= rockRoughnessMap()) : null, envMapIntensity: 0.6 });
     this.rockMat = m; this.updateRockMat(); return m;
   }
   private updateRockMat() {
@@ -2886,7 +2917,7 @@ export class World {
       }
       const behind = (h.x - P.x) * Math.cos(this.heading) + (h.z - P.z) * Math.sin(this.heading) < -10;
       if ((h.state !== "ahead" && behind && d > 30) || d > 160 || !play) {
-        this.scene.remove(h.g); this.hazards.splice(i, 1);
+        this.scene.remove(h.g); this.disposeGroup(h.g); this.hazards.splice(i, 1);
       }
     }
     this.aim = null;
@@ -2945,7 +2976,8 @@ export class World {
     } else if (S && S.phase === "gate") {
       this.calmMeter = 1;
       const d = Math.hypot(S.gx - P.x, S.gz - P.z);
-      if (S.gate) S.gate.children[2].rotation.y += dt * 0.6;
+      const beam = S.gate?.getObjectByName("gate-beam");
+      if (beam) beam.rotation.y += dt * 0.6;
       if (d < 11 || this.time - S.gateAt > 45) this.endStage(true);
     } else if (cmd === "relax" && edge && play && !this.carried && !this.flight && this.helmLive) {   // shorten sail
       this.sailK = 0.45; this.sailUntil = this.time + 6;
@@ -3012,9 +3044,27 @@ export class World {
     this.scene.add(tmp);
     const hidden: THREE.Object3D[] = [];
     this.scene.traverse(o => { if (!o.visible) { hidden.push(o); o.visible = true; } });
-    try { this.renderer.compile(this.scene, this.camera); }
+    // three keys programs on the output colour space: the screen (plain render) is sRGB, the HDR scene and
+    // reflection targets are linear. The variant the first frames use compiles now; the other one, needed only
+    // if the governor or performance mode switches the post pass, compiles in parallel where the GPU allows it
+    const r = this.renderer, G = this.gfx, postFirst = !!G && G.features().post;
+    try {
+      if (postFirst) G!.withLinearTarget(() => r.compile(this.scene, this.camera));
+      else r.compile(this.scene, this.camera);
+      const other = () => { r.compileAsync(this.scene, this.camera).catch(() => { /* compiled on first use */ }); };
+      if (postFirst) other();
+      else if (G && G.deviceTier !== "low") G.withLinearTarget(other);
+    }
     catch { /* a context that can't compile up front still compiles on first draw */ }
-    finally { for (const o of hidden) o.visible = false; this.scene.remove(tmp); box.dispose(); }
+    finally { for (const o of hidden) o.visible = false; this.scene.remove(tmp); tmp.traverse(o => { if (o instanceof THREE.InstancedMesh) o.dispose(); }); box.dispose(); }
+  }
+
+  /** Frees what a removed rock cluster or gate owns: instance buffers, and geometry not shared with others. */
+  private disposeGroup(g: THREE.Object3D) {
+    g.traverse(o => {
+      if (o instanceof THREE.InstancedMesh) o.dispose();
+      if (o instanceof THREE.Mesh && o.geometry !== this.rockGeo) o.geometry.dispose();
+    });
   }
 
   /** The stage's way out: a pair of stone pillars and a column of light in open water ahead. */
@@ -3033,6 +3083,7 @@ export class World {
     const a = Math.atan2(gz - P.z, gx - P.x);
     g.add(instanced(new THREE.CylinderGeometry(0.9, 1.2, 16, 10), stone, [-1, 1].map(sw => trs({ x: -Math.sin(a) * sw * 7, y: y + 6, z: Math.cos(a) * sw * 7 }))));
     const beam = new THREE.Mesh(new THREE.CylinderGeometry(5.5, 5.5, 70, 20, 1, true), light);
+    beam.name = "gate-beam";   // it turns slowly (updateStage); found by name, as the instanced pillars changed the children
     beam.position.y = y + 30;
     g.add(beam);
     const lintel = new THREE.Mesh(new THREE.BoxGeometry(2.2, 1.4, 17), stone);
@@ -3049,7 +3100,7 @@ export class World {
   private endStage(cleared: boolean) {
     const S = this.stage;
     if (!S) return;
-    if (S.gate) { this.scene.remove(S.gate); S.gate.traverse(o => { if (o instanceof THREE.Mesh) o.geometry.dispose(); }); }
+    if (S.gate) { this.scene.remove(S.gate); this.disposeGroup(S.gate); }
     this.stage = null; this.regFrom = null;
     if (!cleared) { this.calmMeter = 0; return; }
     const P = this.pos, secs = Math.round(this.time - S.start);
@@ -3087,7 +3138,7 @@ export class World {
     for (const b of this.beacons2.values()) { this.scene.remove(b); b.material.dispose(); }
     this.beacons2.clear(); this.lit.clear();
     this.carried = null; this.aim = null;
-    for (const h of this.hazards) this.scene.remove(h.g);
+    for (const h of this.hazards) { this.scene.remove(h.g); this.disposeGroup(h.g); }
     this.hazards = []; this.dodges = 0; this.hits = 0; this.recoveries = []; this.regFrom = null; this.calmMeter = 0;
     if (this.stage) this.endStage(false);
     this.stages = []; this.havenUntil = 0; this.calmBar = 0.35; this.flight = null; this.helmUntil = 0; this.helmDir = 0; this.sailUntil = 0;
@@ -3431,6 +3482,10 @@ export class World {
     try { this.frameBody(t); }
     catch (e) { if (!this.frameErr) { this.frameErr = true; console.error("world frame failed:", e); } }
   }
+  private drawSig = "";
+  private lastAdapt = -1;
+  /** Time since the last frame the governor saw (unclamped, so a long stall or a hidden tab is recognised). */
+  private rawDt(t: number): number { const d = this.lastAdapt < 0 ? 0 : (t - this.lastAdapt) / 1000; this.lastAdapt = t; return d; }
   private frameBody(t: number) {
     const dt = Math.max(0, Math.min(0.25, (t - this.last) / 1000));
     this.last = t;
@@ -3447,37 +3502,62 @@ export class World {
       this.streamChunks(this.chunks.size < 9 ? 40 : 6);
       this.placeArrived();
     } else this.updateArm();
-    if (!this.paused && !vr) this.adapt(dt);   // the headset sets its own resolution
+    // a different way of drawing (phone VR, a headset, the arm view, a pause) gives the governor a few seconds' grace
+    const sig = `${this.mode}|${this.phoneMode}|${vr}|${this.paused}`;
+    if (sig !== this.drawSig) { this.drawSig = sig; this.qualityGrace(); this.applyRung(false); }
+    if (!this.paused && !vr) this.adapt(this.rawDt(t));   // the headset sets its own resolution
     this.lastRender = t;
-    this.draw(vr);
+    this.draw(vr, dt);
   }
 
   /** The frame: plain (low tier, a headset, the arm view) or through graphics.ts (reflection, HDR scene, bloom,
    * tone curve and grade), on one screen or both eyes of phone VR. */
-  private draw(vr: boolean) {
+  private draw(vr: boolean, dt: number) {
     const r = this.renderer, P = POST_UNIFORMS, U = this.U, G = this.gfx;
     const stereo = this.mode === "world" && this.phoneMode === "stereo" && !vr;
-    const f = G && this.mode === "world" && !vr ? G.features(stereo) : { post: false, bloom: false, refl: 0 };
     const natural = U.uNatural.value > 0.5;
-    U.uPost.value = f.post ? 1 : 0; U.uDetail.value = f.post ? 1 : 0;
-    P.uPostFX.value = f.post ? 1 : 0; P.uPostAces.value = f.post && natural ? 1 : 0;
+    const want = G && this.mode === "world" && !vr ? G.features(stereo) : { post: false, bloom: false, refl: 0 };
+    // the reflection only where it is seen: the natural style's water samples it; and only with the sea on screen
+    const fx = G ? G.frame(dt, want, natural && want.refl > 0 && this.seaOnScreen()) : null;
+    const post = !!fx && fx.post;
+    U.uPost.value = post ? 1 : 0; U.uDetail.value = post ? 1 : 0;
+    P.uPostFX.value = post ? 1 : 0; P.uPostAces.value = post && natural ? 1 : 0;
     U.uReflOn.value = 0;
     if (this.mode !== "world") { r.render(this.armScene, this.armCamera); return; }
-    if (!G || !f.post) { if (stereo) this.renderStereo(); else r.render(this.scene, this.camera); return; }
-    this.updateEnv(false);
-    if (f.refl > 0) G.renderReflection(this.scene, this.camera, this.terrain.waterY, f.refl, this.noReflect);
+    if (!vr) this.updateEnv(false);   // kept current while the post pass is shed: the PBR materials still use it
+    if (!G || !fx || !post) { if (stereo) this.renderStereo(); else r.render(this.scene, this.camera); return; }
+    // medium: a nearer mirror (fewer far chunks) without the small moving things
+    const lite = G.deviceTier !== "high";
+    if (fx.refl > 0) G.renderReflection(this.scene, this.camera, this.terrain.waterY, fx.refl, fx.kRefl, lite ? this.noReflectLite : this.noReflect, lite ? 320 : Infinity);
     // the grade follows the world's light: shadows lean to the sky's hue, highlights to the sun's; lanterns glow
     // more at night; phone viewer lenses vignette already, so stereo gets less
     const tint = (c: THREE.Color, out: THREE.Color, k: number) => { const l = Math.max(1e-3, (c.r + c.g + c.b) / 3); out.setRGB(0.5 + k * (c.r / l - 1), 0.5 + k * (c.g / l - 1), 0.5 + k * (c.b / l - 1)); };
     tint(U.uTop.value, G.grade.shadowTint, 0.3); tint(U.uSunColor.value, G.grade.highTint, 0.3);
     G.grade.vignette = stereo ? 0.1 : 0.22;
-    G.bloom.strength = 0.4 + 0.4 * U.uNight.value;
+    // a little more glow at night (lanterns against the dark), never a haze; the stylised worlds bloom from a lower
+    // threshold so their emissive bits (neon lines, glowing features) glow
+    G.bloom.strength = 0.38 + 0.17 * U.uNight.value;
+    G.bloom.threshold = natural ? 2.0 : 1.5;
     const size = r.getSize(new THREE.Vector2());
-    if (stereo) { this.updateStereoCams(); G.renderPost(this.scene, [this.stereo.cameraL, this.stereo.cameraR], f.bloom, natural, size); }
-    else G.renderPost(this.scene, [this.camera], f.bloom, natural, size);
+    if (stereo) { this.updateStereoCams(); G.renderPost(this.scene, [this.stereo.cameraL, this.stereo.cameraR], fx, natural, size); }
+    else G.renderPost(this.scene, [this.camera], fx, natural, size);
+  }
+  private frustumCorner = new THREE.Vector3();
+  /** Whether any of the sea is in view: some corner of the view frustum lies below the water plane. */
+  private seaOnScreen(): boolean {
+    const c = this.frustumCorner, wy = this.terrain.waterY;
+    this.camera.updateMatrixWorld();
+    for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) {
+      c.set(x, y, z).unproject(this.camera);
+      if (c.y < wy) return true;
+    }
+    return false;
   }
   /** What the sea never mirrors: itself, the sky (the water shader reflects that already), and the small
    * transparent things (sprites, particles, the wake and the course chevrons) a low-resolution mirror would smear. */
+  private lifeSet: Set<THREE.Object3D> | null = null;
+  private noReflectLite = (o: THREE.Object3D): boolean =>
+    this.noReflect(o) || o === this.birds || (this.lifeSet ??= new Set(Object.values(this.life))).has(o);
   private noReflect = (o: THREE.Object3D): boolean =>
     o === this.water || o === this.sky || o === this.beacons || o === this.rig || o === this.courseArrow
     || o instanceof THREE.Sprite || o instanceof THREE.Points || this.wakes.some(w => w.mesh === o);
@@ -3494,7 +3574,7 @@ export class World {
     const d = U.uSunDir.value;
     const key = `${q(U.uTop.value)}|${q(U.uHorizon.value)}|${q(U.uSunColor.value)}|${Math.round(d.x * 10)},${Math.round(d.y * 10)},${Math.round(d.z * 10)}|${U.uSkyOn.value}|${(U.tSky.value as THREE.Texture).id}|${Math.round(U.uNight.value * 10)}|${Math.round(U.uSkyMix.value * 10)}`;
     const post = U.uPost.value;
-    const tex = G.updateEnv(this.envSky, key, force ? 0 : G.tier === "high" ? 5 : 12, () => { U.uPost.value = 1; }, () => { U.uPost.value = post; });
+    const tex = G.updateEnv(this.envSky, key, force ? 0 : G.deviceTier === "high" ? 5 : 12, () => { U.uPost.value = 1; }, () => { U.uPost.value = post; });
     if (tex && this.scene.environment !== tex) this.scene.environment = tex;
   }
 
@@ -3515,34 +3595,37 @@ export class World {
     r.setScissorTest(false); r.setViewport(0, 0, size.x, hgt);
   }
 
-  private adapt(dt: number) {
-    this.frameEma += (dt - this.frameEma) * 0.1;
-    // aim for a steady 60 fps (below ~50 a moving camera looks choppy): lower the resolution quickly when slow, draw
-    // less world if that is not enough, raise slowly
-    if (this.frameEma > 1 / 50) { this.slowFor += dt; this.fastFor = 0; }
-    else if (this.frameEma < 1 / 58) { this.fastFor += dt; this.slowFor = 0; }
-    else { this.slowFor = 0; this.fastFor = 0; }
-    // effects go before resolution: while the tier still has an effect on (reflection, bloom, the post pass), a
-    // slow stretch sheds one of those (graphics.ts) and the render scale holds; once only the plain render is
-    // left, the resolution and horizon steps below apply exactly as before
-    // (the render scale never exceeds medium's 1.5 here, so phone VR stereo stays within the medium tier's cap)
-    const g = this.gfx?.govern(dt, this.frameEma, this.pr >= this.maxPR) ?? null;
-    if (g) { this.slowFor = 0; this.fastFor = 0; return; }
-    if (this.gfx?.sheddable) {
-      if (this.fastFor > 4 && this.pr < this.maxPR) { this.pr = Math.min(this.maxPR, this.pr / 0.85); this.fastFor = 0; this.renderer.setPixelRatio(this.pr); this.resize(); }
-      return;
+  /** The quality governor (graphics.ts) decides; this applies its rung: effects, render scale and horizon. */
+  private adapt(rawDt: number) {
+    const G = this.gfx;
+    if (!G) return;
+    const stereo = this.phoneMode === "stereo", cap = Math.min(this.maxPR, G.prCap(stereo));
+    const r = G.gov.tick(rawDt, (a, b) => G.same(a, b, stereo, cap));
+    if (r === "probe") G.snapFx();
+    if (r) this.applyRung(false);
+  }
+  private wasNear = false;
+  /** A few seconds without quality decisions (an interrupted probe puts its rung back at once). */
+  private qualityGrace() {
+    const G = this.gfx;
+    if (!G) return;
+    const probing = G.gov.probing;
+    G.gov.grace(3);
+    if (probing) { G.snapFx(); if (this.ok) this.applyRung(false); }
+  }
+  /** Set the render scale and horizon of the governor's current rung (effects are read from it each frame). */
+  private applyRung(force: boolean) {
+    const G = this.gfx;
+    if (!G || !this.renderer) return;
+    const R = G.gov.rung, stereo = this.phoneMode === "stereo";
+    const pr = Math.min(R.pr, this.maxPR, G.prCap(stereo));
+    // the nearer horizon only changes when the rung's does (so a horizon set from outside is left alone)
+    if (R.near !== this.wasNear || force) {
+      if (R.near) this.radius = Math.min(this.radius, 2);
+      else if (this.wasNear) this.radius = this.perf ? Math.min(RADIUS, 2) : RADIUS;
+      this.wasNear = R.near;
     }
-    let next = this.pr;
-    if (this.slowFor > 1.5 && this.pr <= 0.6 && this.radius > 2) { this.radius = 2; this.slowFor = 0; }
-    else if (this.slowFor > 3 && this.pr <= 0.6 && this.radius <= 2 && this.pr > 0.45) next = 0.45;   // last resort
-    if (this.slowFor > 0.8 && this.pr > 0.6) next = Math.max(0.6, this.pr * 0.8);   // below 0.6 the world turns to mush
-    else if (this.fastFor > 4 && this.pr < this.maxPR) next = Math.min(this.maxPR, this.pr / 0.85);
-    if (next !== this.pr) {
-      this.pr = next;
-      this.slowFor = 0; this.fastFor = 0;
-      this.renderer.setPixelRatio(this.pr);
-      this.resize();
-    }
+    if (pr !== this.pr || force) { this.pr = pr; this.renderer.setPixelRatio(pr); this.resize(); }
   }
 
   get renderScale(): number { return this.pr; }

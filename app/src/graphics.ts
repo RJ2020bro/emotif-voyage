@@ -3,20 +3,24 @@
 // environment map for the ship's physically based materials, procedural PBR textures and instancing helpers.
 //
 // Tiers: "high" (desktop): reflection at half resolution, bloom, grade, up to 2x render scale.
-//        "medium" (phones, phone VR): quarter-resolution reflection (none in stereo), bloom, grade, up to 1.5x.
-//        "low" (software GL, weak devices, performance mode): no extra passes at all, up to 1x: the old cost.
-// The governor drops reflections, then bloom, then the whole post pass when frames stay slow (~20 ms for ~2 s),
-// and only then lets the render scale fall; it raises them again slowly. ?quality=low|medium|high pins the tier.
+//        "medium" (phones, phone VR, VR headsets): 0.4-scale reflection of the near scene (none in stereo), bloom,
+//               grade, up to 1.5x.
+//        "low" (software GL, weak devices, no half-float targets, performance mode): no extra passes and the
+//               cheaper Lambert ship materials: the old cost.
+// The governor (Governor below) measures the display's own frame interval first (a 30 fps Low Power Mode cap or a
+// 90/120 Hz screen is normal, not slow), then walks a ladder of single steps: render scale above 1x, the
+// reflection, bloom, (on phones one scale step,) the post pass, then the render scale and the horizon. A step that
+// had to be dropped twice stays off for the session. ?quality=low|medium|high pins the tier and its effects.
 import * as THREE from "three";
 
 export type Tier = "low" | "medium" | "high";
 const RANK: Record<Tier, number> = { low: 0, medium: 1, high: 2 };
 
 /** What a tier may use. `refl` is the reflection target's scale of the drawing buffer (0 = off). */
-export const TIER_SPEC: Record<Tier, { prCap: number; refl: number; bloomLevels: number; samples: number; env: boolean }> = {
-  high: { prCap: 2, refl: 0.5, bloomLevels: 5, samples: 4, env: true },
-  medium: { prCap: 1.5, refl: 0.25, bloomLevels: 4, samples: 4, env: true },
-  low: { prCap: 1, refl: 0, bloomLevels: 0, samples: 0, env: false },
+export const TIER_SPEC: Record<Tier, { prCap: number; refl: number; bloomLevels: number; samples: number; env: boolean; envSize: number }> = {
+  high: { prCap: 2, refl: 0.5, bloomLevels: 5, samples: 4, env: true, envSize: 128 },
+  medium: { prCap: 1.5, refl: 0.4, bloomLevels: 4, samples: 4, env: true, envSize: 64 },
+  low: { prCap: 1, refl: 0, bloomLevels: 0, samples: 0, env: false, envSize: 0 },
 };
 
 export type TierSignals = {
@@ -24,9 +28,10 @@ export type TierSignals = {
   software: boolean;        // software rasteriser (SwiftShader, llvmpipe, ...): the extra passes would crawl
   mobile: boolean;
   ios: boolean;             // iOS reports no device memory and a capped core count: those signals are skipped there
+  headset?: boolean;        // a standalone VR headset's browser (Quest, Pico): at most the medium tier
   cores: number;
   memoryGB: number | null;  // navigator.deviceMemory where the browser tells it
-  floatTargets: boolean;    // half-float colour targets render (needed for the HDR scene and bloom)
+  floatTargets: boolean;    // half-float colour targets render (needed for the HDR scene, bloom and the PMREM)
   perfMode: boolean;        // the app's own performance mode setting
 };
 
@@ -35,48 +40,282 @@ export function pickTier(s: TierSignals): { tier: Tier; pinned: boolean } {
   const p = (s.param ?? "").toLowerCase();
   if (p === "low" || p === "medium" || p === "high") return { tier: p === "low" || s.floatTargets ? p : "low", pinned: true };
   if (s.perfMode || s.software || !s.floatTargets) return { tier: "low", pinned: false };
-  if (s.mobile) return { tier: (s.memoryGB !== null && s.memoryGB < 3) || (!s.ios && s.cores > 0 && s.cores < 4) ? "low" : "medium", pinned: false };
+  if (s.mobile || s.headset) return { tier: (s.memoryGB !== null && s.memoryGB < 3) || (!s.ios && s.cores > 0 && s.cores < 4) ? "low" : "medium", pinned: false };
   return { tier: (s.cores > 0 && s.cores <= 2) || (s.memoryGB !== null && s.memoryGB < 4) ? "medium" : "high", pinned: false };
 }
 
-/** Reads the device signals for pickTier from the renderer and the browser. */
-export function readSignals(renderer: THREE.WebGLRenderer, search: string, perfMode: boolean): TierSignals & { samples: number; gpu: string } {
-  const gl = renderer.getContext() as WebGL2RenderingContext;
+export type Signals = TierSignals & { samples: number; gpu: string };
+
+/** Reads the device signals for pickTier from a WebGL 2 context (or none) and the browser. */
+export function readSignals(gl: WebGL2RenderingContext | null, search: string, perfMode: boolean): Signals {
   let gpu = "";
-  try {
-    const ext = gl.getExtension("WEBGL_debug_renderer_info");
-    gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "");
-  } catch { /* hidden by the browser */ }
   const nav = typeof navigator !== "undefined" ? navigator as Navigator & { deviceMemory?: number } : null;
   const ua = nav?.userAgent ?? "";
   const ios = /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && (nav?.maxTouchPoints ?? 0) > 1);
+  const headset = /OculusBrowser|Quest|Pico|Wolvic|VR Safari/i.test(ua);
   const mobile = ios || /Android|Mobile/i.test(ua);
   let floatTargets = false, samples = 0;
-  try {
-    // a real test: a half-float texture as a framebuffer's colour attachment must be complete
-    if (gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float")) {
-      const tex = gl.createTexture(), fb = gl.createFramebuffer();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 4, 4, 0, gl.RGBA, gl.HALF_FLOAT, null);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      floatTargets = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.bindTexture(gl.TEXTURE_2D, null);
-      gl.deleteFramebuffer(fb); gl.deleteTexture(tex);
-      if (floatTargets) {   // multisampling the HDR target keeps the edges as smooth as the plain render's
-        const s = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
-        samples = s && s.length ? Math.max(...Array.from(s)) : 0;
+  if (gl) {
+    try {
+      const ext = gl.getExtension("WEBGL_debug_renderer_info");
+      gpu = String(gl.getParameter(ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER) ?? "");
+    } catch { /* hidden by the browser */ }
+    try {
+      // a real test: a half-float texture as a framebuffer's colour attachment must be complete
+      if (gl.getExtension("EXT_color_buffer_float") || gl.getExtension("EXT_color_buffer_half_float")) {
+        const tex = gl.createTexture(), fb = gl.createFramebuffer();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, 4, 4, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        floatTargets = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        gl.deleteFramebuffer(fb); gl.deleteTexture(tex);
+        if (floatTargets) {   // multisampling the HDR target keeps the edges as smooth as the plain render's
+          const s = gl.getInternalformatParameter(gl.RENDERBUFFER, gl.RGBA16F, gl.SAMPLES) as Int32Array | null;
+          samples = s && s.length ? Math.max(...Array.from(s)) : 0;
+        }
       }
-    }
-  } catch { floatTargets = false; }
-  renderer.state.reset();   // the raw GL calls above left bindings three doesn't know about
+    } catch { floatTargets = false; }
+  }
   return {
     param: new URLSearchParams(search).get("quality"),
     software: /swiftshader|llvmpipe|softpipe|software|basic render|mesa offscreen/i.test(gpu),
-    mobile, ios, cores: nav?.hardwareConcurrency ?? 0, memoryGB: typeof nav?.deviceMemory === "number" ? nav.deviceMemory : null,
+    mobile, ios, headset, cores: nav?.hardwareConcurrency ?? 0, memoryGB: typeof nav?.deviceMemory === "number" ? nav.deviceMemory : null,
     floatTargets, perfMode, samples, gpu,
   };
+}
+
+/** Device signals from a throwaway 1x1 WebGL 2 context, read before the real canvas is made: the tier decides
+ * whether that canvas multisamples (the plain render) or not (the HDR post pass resolves its own multisampled
+ * target, so a multisampled canvas would only waste memory and bandwidth). */
+export function probeSignals(search: string, perfMode: boolean): Signals {
+  let gl: WebGL2RenderingContext | null = null;
+  try {
+    const c = document.createElement("canvas");
+    c.width = c.height = 1;
+    gl = c.getContext("webgl2", { antialias: false, depth: false, stencil: false, powerPreference: "high-performance" });
+  } catch { gl = null; }
+  const s = readSignals(gl, search, perfMode);
+  try { gl?.getExtension("WEBGL_lose_context")?.loseContext(); } catch { /* freed with the canvas */ }
+  return s;
+}
+
+// ---------------------------------------------------------------- the quality governor (pure, tested in Node)
+type Features = { post: boolean; bloom: boolean; refl: number };
+/** One rung of the quality ladder: the effects on, the render scale and whether the horizon is drawn nearer. */
+export type Rung = Features & { pr: number; near: boolean };
+
+/** The effects a tier allows, best first, each entry one effect less (the last is the plain render). */
+export function effectLadder(tier: Tier, pinned: boolean, perf: boolean): Features[] {
+  const T = TIER_SPEC[tier], plain = { post: false, bloom: false, refl: 0 };
+  const full: Features = { post: T.bloomLevels > 0, bloom: T.bloomLevels > 0, refl: T.refl };
+  if (pinned) return [full];
+  if (perf || T.bloomLevels === 0) return [plain];
+  const out: Features[] = [];
+  if (T.refl > 0) out.push(full);
+  out.push({ post: true, bloom: true, refl: 0 }, { post: true, bloom: false, refl: 0 }, plain);
+  return out;
+}
+
+/** The ladder for a device: render-scale steps above 1x (shed first: supersampling costs the most for the least),
+ * the start (every effect at 1x), the effects one at a time (on phones one scale step comes before the post pass
+ * itself), the scale down to 0.6x, a nearer horizon, and 0.45x as the last resort. `start` is the rung to begin
+ * on; the governor may climb above it only through the scale steps. */
+export function buildLadder(effects: Features[], maxPR: number, phone: boolean): { rungs: Rung[]; start: number } {
+  const r2 = (x: number) => Math.round(x * 100) / 100;
+  const base = r2(Math.min(maxPR, 1));
+  const above: number[] = [];
+  for (let p = maxPR; p > base + 0.06; p *= 0.85) above.push(r2(p));
+  const below: number[] = [];
+  for (let p = base; p > 0.6 + 1e-3;) { p = Math.max(0.6, p * 0.8); below.push(r2(p)); }
+  const E = effects, full = E[0], plain = E[E.length - 1];
+  const rungs: Rung[] = above.map(pr => ({ ...full, pr, near: false }));
+  const start = rungs.length;
+  rungs.push({ ...full, pr: base, near: false });
+  if (phone && E.length > 2) {
+    for (let i = 1; i <= E.length - 2; i++) rungs.push({ ...E[i], pr: base, near: false });
+    const p1 = below[0] ?? base;
+    if (below.length) rungs.push({ ...E[E.length - 2], pr: p1, near: false });
+    rungs.push({ ...plain, pr: p1, near: false });
+    for (const pr of below.slice(1)) rungs.push({ ...plain, pr, near: false });
+  } else {
+    for (let i = 1; i < E.length; i++) rungs.push({ ...E[i], pr: base, near: false });
+    for (const pr of below) rungs.push({ ...plain, pr, near: false });
+  }
+  const last = rungs[rungs.length - 1];
+  rungs.push({ ...last, near: true });
+  if (last.pr > 0.45) rungs.push({ ...last, pr: 0.45, near: true });
+  return { rungs, start };
+}
+
+const RATES = [240, 165, 144, 120, 90, 75, 60, 30];
+/** A measured frame interval as the display's (or a cap's) interval: within 10 % of a common refresh rate it is
+ * that rate; otherwise the device is falling behind, and the interval it should manage is the fastest rate
+ * slower than what was measured but no slower than 60 Hz (a 30 fps cap is only believed when it is steady). */
+export function snapInterval(m: number): number {
+  for (const hz of RATES) if (Math.abs(m - 1 / hz) <= 0.1 / hz) return 1 / hz;
+  let best = 1 / 240;
+  for (const hz of RATES) if (hz >= 60 && 1 / hz < m) best = Math.max(best, 1 / hz);
+  return best;
+}
+function median(a: number[]): number { if (!a.length) return 0; const s = [...a].sort((x, y) => x - y); return s[s.length >> 1]; }
+/** Frames that keep to one interval (a cap or vsync), as opposed to a GPU that misses frames unevenly. */
+function steady(a: number[], m: number): boolean {
+  if (a.length < 20 || m <= 0) return false;
+  let n = 0; for (const x of a) if (Math.abs(x - m) <= 0.12 * m) n++;
+  return n >= 0.8 * a.length;
+}
+
+export type GovernorOptions = { grace?: number; warm?: number; capInterval?: number };
+/** Decides when to step down or up the ladder from the frame times (a pure state machine: no clock, no DOM).
+ * - Warm-up: after a grace period (shader compiles, the first chunks) it takes the median frame interval for
+ *   `warm` seconds as the baseline; frames only count as slow above 1.25 x max(baseline, the game's own cap).
+ * - Steady frames at a common rate slower than expected (30 fps) could be a cap (iPhone Low Power Mode) or a GPU
+ *   that misses every other vsync. A one-second probe on a cheap rung (no post pass) tells them apart: faster
+ *   there means the GPU, and shedding goes on; the same means a cap, which becomes the baseline (kept as normal).
+ *   This runs at the end of the warm-up and, at most every 30 s, when a steady slower rate appears mid-session.
+ * - Single long frames (a compile, a GC) are ignored; a gap over a second (a hidden tab) restarts the grace.
+ * - Each decision is one step; noop steps (say the reflection in phone VR, which draws none) are skipped.
+ * - A step dropped twice is never raised again this session; nothing is raised above the start except the
+ *   render-scale steps above 1x. */
+export class Governor {
+  rungs: Rung[];
+  level: number;
+  start: number;
+  /** Measured display (or cap) frame interval in seconds; 0 until the warm-up is done. */
+  baseline = 0;
+  ema = 0;
+  /** No raise above this level (a step dropped twice stays off). */
+  floor = 0;
+  private capInterval: number;
+  private warmFor: number;
+  private graceLeft: number;
+  private warmSamples: number[] = [];
+  private warmT = 0;
+  private win: number[] = [];
+  private winT = 0;
+  private slowT = 0;
+  private fastT = 0;
+  private sinceShed = 1e9;
+  private sinceProbe = 1e9;
+  private spikes = 0;
+  private drops: number[];
+  private probe: { from: number; interval: number; samples: number[]; t: number; warm: boolean } | null = null;
+
+  constructor(rungs: Rung[], start: number, o: GovernorOptions = {}) {
+    this.rungs = rungs; this.start = start; this.level = start;
+    this.capInterval = o.capInterval ?? 0;
+    this.warmFor = o.warm ?? 1.5;
+    this.graceLeft = o.grace ?? 2;
+    this.drops = rungs.map(() => 0);
+  }
+  get rung(): Rung { return this.rungs[this.level]; }
+  /** True while a probe draws a cheaper rung for a second (the caller then skips its fades). */
+  get probing(): boolean { return !!this.probe; }
+  /** A new ladder (performance mode, a new render-scale cap): back to its start; the baseline is kept. */
+  reset(rungs: Rung[], start: number) {
+    if (this.probe?.warm) this.warmSamples = [];
+    this.rungs = rungs; this.start = start; this.level = start; this.floor = 0;
+    this.drops = rungs.map(() => 0); this.probe = null;
+    this.slowT = 0; this.fastT = 0; this.sinceShed = 1e9;
+    this.grace(2);
+  }
+  /** No decisions for `s` seconds (after loading, a scene change, a return to the tab). */
+  grace(s: number) {
+    this.graceLeft = Math.max(this.graceLeft, s); this.slowT = 0; this.fastT = 0; this.spikes = 0; this.win = []; this.winT = 0;
+    if (this.probe) { this.level = this.probe.from; this.probe = null; }   // an interrupted probe proves nothing
+  }
+  private startProbe(interval: number, warm: boolean): boolean {
+    let p = this.rungs.findIndex((r, i) => i > this.level && !r.post);
+    if (p < 0 && this.level < this.rungs.length - 1) p = this.level + 1;
+    if (p <= this.level) return false;
+    this.probe = { from: this.level, interval, samples: [], t: 0, warm };
+    this.level = p; this.sinceProbe = 0;
+    return true;
+  }
+  private shedOne(same?: (a: Rung, b: Rung) => boolean) {
+    const top = this.rungs.length - 1, from = this.level;
+    let to = from + 1;
+    while (same && to < top && same(this.rungs[from], this.rungs[to])) to++;
+    for (let k = from + 1; k <= to; k++) { this.drops[k]++; if (this.drops[k] >= 2) this.floor = Math.max(this.floor, k); }
+    this.level = to;
+    this.slowT = 0; this.fastT = 0; this.sinceShed = 0;
+  }
+
+  /** One frame: `dt` is the raw time since the last frame (s). `same(a, b)` says two rungs look and cost the same
+   * now (a noop step). Returns "shed", "raise" or "probe" (a probe started or ended) when the level changed. */
+  tick(dt: number, same?: (a: Rung, b: Rung) => boolean): "shed" | "raise" | "probe" | null {
+    if (!(dt > 0)) return null;
+    if (dt > 1) { const was = this.probe; this.grace(2); return was ? "probe" : null; }
+    if (this.graceLeft > 0) { this.graceLeft -= dt; return null; }
+    this.sinceProbe += dt;
+    const P = this.probe;
+    if (P) {   // the cheaper rung's frames: faster means the GPU was the limit, the same means a cap
+      P.samples.push(dt); P.t += dt;
+      if (P.t < 1 || P.samples.length < 10) return null;
+      const iv = snapInterval(median(P.samples));
+      this.probe = null; this.level = P.from; this.ema = P.interval;
+      this.win = []; this.winT = 0;
+      if (iv < P.interval * 0.95) {
+        if (P.warm) this.baseline = iv;
+        else { this.sinceProbe = -30; this.shedOne(same); }   // the GPU: shed as usual (no new probe for a minute)
+      } else this.baseline = P.interval;                      // a cap: that is the display's rate now
+      return "probe";
+    }
+    if (!this.baseline) {
+      this.warmSamples.push(dt); this.warmT += dt;
+      if (this.warmT >= this.warmFor && this.warmSamples.length >= 10) {
+        const iv = snapInterval(median(this.warmSamples));
+        this.warmSamples = [];
+        if (iv > 1.05 / 60 && this.startProbe(iv, true)) return "probe";
+        this.baseline = iv; this.ema = iv;
+      }
+      return null;
+    }
+    const limit = Math.max(this.baseline, this.capInterval);
+    if (dt > 3 * limit) { if (++this.spikes < 3) return null; } else this.spikes = 0;   // lone long frames don't count
+    const d = Math.min(dt, 4 * limit);
+    this.ema += (d - this.ema) * 0.1;
+    this.win.push(dt); this.winT += dt;
+    while (this.winT > 2 && this.win.length > 1) this.winT -= this.win.shift()!;
+    this.sinceShed += dt;
+    const top = this.rungs.length - 1;
+    const slow = this.ema > 1.25 * limit, fast = this.ema < 1.06 * limit;
+    if (slow) { this.slowT += dt; this.fastT = 0; }
+    else if (fast) { this.fastT += dt; this.slowT = 0; }
+    else { this.slowT = Math.max(0, this.slowT - dt); this.fastT = 0; }
+    const crawl = this.ema > 3.5 * limit;   // a crawling page (software GL, a starved tab): step faster
+    const next = this.level < top ? this.rungs[this.level + 1] : null;
+    const scaleStep = !!next && next.post === this.rung.post && next.bloom === this.rung.bloom && next.refl === this.rung.refl;
+    const hold = crawl ? 0.5 : scaleStep ? 1 : 2;
+    if (this.slowT > hold && this.level < top) {
+      // frames steady at a common rate slower than the baseline: a cap that just appeared, or the GPU?
+      const m = median(this.win), iv = snapInterval(m);
+      if (this.sinceProbe > 30 && steady(this.win, m) && iv > limit * 1.05 && Math.abs(m - iv) <= 0.1 * iv && this.startProbe(iv, false)) {
+        this.slowT = 0; this.fastT = 0;
+        return "probe";
+      }
+      this.shedOne(same);
+      this.win = []; this.winT = 0;
+      return "shed";
+    }
+    const lowest = this.floor;
+    const prev = this.level > 0 ? this.rungs[this.level - 1] : null;
+    const scaleUp = !!prev && prev.post === this.rung.post && prev.bloom === this.rung.bloom && prev.refl === this.rung.refl;
+    if (this.fastT > (scaleUp ? 4 : 8) && this.level > lowest && this.sinceShed > 6) {
+      const from = this.level;
+      let to = from - 1;
+      while (same && to > lowest && same(this.rungs[from], this.rungs[to])) to--;
+      if (to < lowest) return null;
+      if (to < this.start && this.baseline > 1 / 50) return null;   // capped at 30 fps (Low Power Mode): no supersampling
+      this.level = to;
+      this.fastT = 0;
+      return "raise";
+    }
+    return null;
+  }
 }
 
 // ---------------------------------------------------------------- shaders of the post passes
@@ -192,17 +431,23 @@ vec3 invAces(vec3 y) {
 export type Grade = { lift: THREE.Vector3; gamma: THREE.Vector3; gain: THREE.Vector3; contrast: number; saturation: number;
   shadowTint: THREE.Color; highTint: THREE.Color; split: number; vignette: number };
 
-type Features = { post: boolean; bloom: boolean; refl: number };
+/** What one frame draws, with the fade (0..1) of each effect: effects fade in and out over ~0.6 s instead of
+ * popping when the governor or the world switches them. */
+export type FrameFX = { post: boolean; bloom: boolean; refl: number; kPost: number; kBloom: number; kRefl: number };
+
+const FADE = 1 / 0.6;
 
 /** Everything above the plain render: owns the render targets, the post passes and the quality governor. */
 export class Graphics {
-  readonly tier: Tier;
+  /** The device's tier (or the pinned one); performance mode lowers the effective `tier` to low. */
+  readonly deviceTier: Tier;
   readonly pinned: boolean;
   readonly gpu: string;
-  /** 0 = everything the tier allows; each step down sheds one effect (reflections, bloom, the post pass). */
-  level = 0;
-  private ladder: Features[];
+  readonly phone: boolean;
+  private perf: boolean;
+  private floatTargets: boolean;
   private samples: number;
+  readonly gov: Governor;
   private sceneRT: THREE.WebGLRenderTarget | null = null;
   private reflRT: THREE.WebGLRenderTarget | null = null;
   private bloomRTs: THREE.WebGLRenderTarget[] = [];
@@ -217,18 +462,17 @@ export class Graphics {
   private mirror = new THREE.PerspectiveCamera();
   private pmrem: THREE.PMREMGenerator | null = null;
   private envRT: THREE.WebGLRenderTarget | null = null;
+  private cubeRT: THREE.WebGLCubeRenderTarget | null = null;
+  private cubeCam: THREE.CubeCamera | null = null;
   private envScene: THREE.Scene | null = null;
   private envKey = "";
   private envAt = -1e9;
-  // governor
-  private slowT = 0;
-  private fastT = 0;
-  private crawlT = 0;
-  private upWait = 8;
-  private lastShedAt = -1e9;
-  private lastRaiseAt = -1e9;
+  private envFailed = false;
   private clock = 0;
-  /** Uniforms the water shader reads for the planar reflection. */
+  private fx = { post: 0, bloom: 0, refl: 0 };
+  private reflScale = 0;
+  private hidden: THREE.Object3D[] = [];
+  /** Uniforms the water shader reads for the planar reflection (uReflOn is the reflection's fade, 0..1). */
   readonly reflU = { tRefl: { value: null as THREE.Texture | null }, uReflMat: { value: new THREE.Matrix4() }, uReflOn: { value: 0 } };
   readonly grade: Grade = {
     lift: new THREE.Vector3(0.012, 0.012, 0.02), gamma: new THREE.Vector3(1, 1, 1), gain: new THREE.Vector3(1.02, 1.01, 1.0),
@@ -238,16 +482,15 @@ export class Graphics {
   /** Bloom: threshold and knee in linear HDR (ordinary lit surfaces stay below), strength of the glow. */
   bloom = { threshold: 2.0, knee: 0.7, strength: 0.45 };
 
-  constructor(private renderer: THREE.WebGLRenderer, search: string, perfMode: boolean) {
-    const s = readSignals(renderer, search, perfMode);
-    const pick = pickTier(s);
-    this.tier = pick.tier; this.pinned = pick.pinned; this.gpu = s.gpu;
-    const T = TIER_SPEC[this.tier];
-    this.samples = Math.min(T.samples, s.samples);
-    this.ladder = [];
-    if (T.refl > 0) this.ladder.push({ post: true, bloom: true, refl: T.refl });
-    if (T.bloomLevels > 0) this.ladder.push({ post: true, bloom: true, refl: 0 }, { post: true, bloom: false, refl: 0 });
-    this.ladder.push({ post: false, bloom: false, refl: 0 });
+  constructor(private renderer: THREE.WebGLRenderer, s: Signals) {
+    const dev = pickTier({ ...s, perfMode: false });
+    this.deviceTier = dev.tier; this.pinned = dev.pinned; this.gpu = s.gpu;
+    this.perf = s.perfMode; this.floatTargets = s.floatTargets; this.phone = s.mobile || !!s.headset;
+    this.samples = Math.min(TIER_SPEC[this.deviceTier].samples, s.samples);
+    const L = buildLadder(this.effects(), TIER_SPEC[this.tier].prCap, this.phone);
+    this.gov = new Governor(L.rungs, L.start);
+    const f = this.gov.rung;
+    this.fx = { post: f.post ? 1 : 0, bloom: f.bloom ? 1 : 0, refl: 0 };
     const tri = new THREE.BufferGeometry();
     tri.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 3, -1, 0, -1, 3, 0], 3));
     const mk = (fs: string, u: Record<string, THREE.IUniform>) => new THREE.ShaderMaterial({ vertexShader: QUAD_VS, fragmentShader: fs, uniforms: u, depthTest: false, depthWrite: false });
@@ -266,69 +509,73 @@ export class Graphics {
     this.quadScene.add(this.quad);
   }
 
+  /** The tier in effect: performance mode is the low tier (plain render, Lambert ship) unless ?quality= pins one. */
+  get tier(): Tier { return this.perf && !this.pinned ? "low" : this.deviceTier; }
+  /** Physically based ship and rock materials (with the sky's environment map) on the medium and high tiers. */
+  get pbr(): boolean { return this.tier !== "low"; }
+  private effects(): Features[] { return effectLadder(this.tier, this.pinned, this.perf && !this.pinned); }
   /** The tier's render-scale cap (stereo phone VR uses at most medium's). */
   prCap(stereo = false): number { return TIER_SPEC[stereo && this.tier === "high" ? "medium" : this.tier].prCap; }
-  /** Whether a sky environment map lights the PBR materials on this device. */
-  get envOn(): boolean { return TIER_SPEC[this.tier].env && this.ladder.length > 1; }
-  /** What the frame uses now. Stereo (phone VR) never draws the reflection and blooms at medium's size. */
-  features(stereo = false): Features {
-    const f = this.ladder[Math.min(this.level, this.ladder.length - 1)];
-    return stereo ? { post: f.post, bloom: f.bloom, refl: 0 } : f;
+  /** A new render-scale cap or performance mode: the ladder is built again and the governor starts over on it. */
+  configure(maxPR: number, perf: boolean) {
+    this.perf = perf;
+    const L = buildLadder(this.effects(), maxPR, this.phone);
+    this.gov.reset(L.rungs, L.start);
   }
-  /** True while there is still an effect the governor could shed before touching the resolution. */
-  get sheddable(): boolean { return !this.pinned && this.level < this.ladder.length - 1; }
+  /** Whether the sky environment map is needed (PBR materials on a device with half-float targets). */
+  get envOn(): boolean { return TIER_SPEC[this.tier].env && this.floatTargets && !this.envFailed; }
+  /** The effects of the current rung. Stereo (phone VR) never draws the reflection. */
+  features(stereo = false): Features {
+    const f = this.gov.rung;
+    return { post: f.post, bloom: f.bloom, refl: stereo ? 0 : f.refl };
+  }
+  /** Two rungs that draw the same thing now (for skipping noop steps). */
+  same(a: Rung, b: Rung, stereo: boolean, cap: number): boolean {
+    return a.post === b.post && a.bloom === b.bloom && (stereo ? 0 : a.refl) === (stereo ? 0 : b.refl)
+      && Math.min(a.pr, cap) === Math.min(b.pr, cap) && a.near === b.near;
+  }
   /** Short description for diagnostics (window.emotif.world.graphics). */
-  get state(): { tier: Tier; pinned: boolean; level: number; post: boolean; bloom: boolean; reflection: number; gpu: string } {
+  get state(): { tier: Tier; deviceTier: Tier; pinned: boolean; level: number; rungs: number; post: boolean; bloom: boolean; reflection: number;
+    pbr: boolean; fps: number; gpu: string } {
     const f = this.features();
-    return { tier: this.tier, pinned: this.pinned, level: this.level, post: f.post, bloom: f.bloom, reflection: f.refl, gpu: this.gpu };
+    return { tier: this.tier, deviceTier: this.deviceTier, pinned: this.pinned, level: this.gov.level, rungs: this.gov.rungs.length,
+      post: f.post, bloom: f.bloom, reflection: f.refl, pbr: this.pbr, fps: this.gov.baseline ? Math.round(1 / this.gov.baseline) : 0, gpu: this.gpu };
   }
 
-  /** The governor, run once a frame with the smoothed frame time. Returns "shed" when it just dropped an effect
-   * (the caller then leaves the resolution alone this time), "raise" when it brought one back, else null. */
-  govern(dt: number, ema: number, atMaxScale: boolean): "shed" | "raise" | null {
+  /** Advance the fades toward the rung's effects and say what this frame draws. `reflGate` is false when the
+   * reflection would not be seen (a stylised world's water doesn't sample it, or no sea is on screen). Targets of
+   * effects that are fully off are freed. */
+  /** Effects jump to the rung's at once (no fade): the governor's one-second probe and its end. */
+  snapFx() { const f = this.gov.rung; this.fx.post = f.post ? 1 : 0; this.fx.bloom = f.bloom && f.post ? 1 : 0; this.fx.refl = 0; }
+  frame(dt: number, want: Features, reflGate: boolean): FrameFX {
     this.clock += dt;
-    if (this.pinned || this.ladder.length < 2) return null;
-    const last = this.ladder.length - 1;
-    // a crawling page (software GL, a starved tab: ~15 fps or worse for a second) goes straight to the plain render
-    this.crawlT = ema > 1 / 15 ? this.crawlT + dt : 0;
-    if (this.crawlT > 1 && this.level < last) { this.level = last; this.crawlT = 0; this.slowT = 0; this.lastShedAt = this.clock; return "shed"; }
-    if (ema > 0.02) { this.slowT += dt; this.fastT = 0; }
-    else if (ema < 1 / 58) { this.fastT += dt; this.slowT = 0; }
-    else { this.slowT = Math.max(0, this.slowT - dt); this.fastT = 0; }
-    if (this.slowT > 2 && this.level < last) {
-      this.level++;
-      this.slowT = 0; this.fastT = 0;
-      // an effect that was brought back and soon had to go again waits twice as long before the next try
-      if (this.clock - this.lastRaiseAt < 15) this.upWait = Math.min(120, this.upWait * 2);
-      this.lastShedAt = this.clock;
-      return "shed";
-    }
-    if (this.fastT > this.upWait && atMaxScale && this.level > 0 && this.clock - this.lastShedAt > 6) {
-      this.level--;
-      this.fastT = 0;
-      this.lastRaiseAt = this.clock;
-      return "raise";
-    }
-    return null;
+    const k = Math.min(1, dt * FADE), F = this.fx;
+    const toward = (x: number, on: boolean) => on ? Math.min(1, x + k) : Math.max(0, x - k);
+    const reflOn = want.refl > 0 && reflGate && want.post;
+    if (want.refl > 0) this.reflScale = want.refl;
+    F.post = toward(F.post, want.post);
+    F.bloom = toward(F.bloom, want.bloom && want.post);
+    F.refl = toward(F.refl, reflOn);
+    if (F.post === 0 && !want.post) this.freeScene();
+    if (F.bloom === 0 && !want.bloom) this.freeBloom();
+    if (F.refl === 0 && want.refl === 0) this.freeRefl();
+    const post = F.post > 0;
+    return { post, bloom: post && F.bloom > 0, refl: post && F.refl > 0 ? this.reflScale : 0, kPost: F.post, kBloom: F.bloom, kRefl: F.refl };
   }
-  /** Performance mode on: plain rendering; off: the tier's effects again (unless pinned by ?quality=). */
-  setPerformanceMode(on: boolean) { if (!this.pinned) this.level = on ? this.ladder.length - 1 : 0; }
 
   /** The drawing buffer changed size: the targets are freed now and made again at the new size when next used. */
   setSize(w: number, h: number) {
     if (w === this.size.x && h === this.size.y) return;
     this.size.set(w, h);
-    this.disposeTargets();
+    this.freeScene(); this.freeBloom(); this.freeRefl();
   }
-  private disposeTargets() {
-    this.sceneRT?.dispose(); this.sceneRT = null;
-    this.reflRT?.dispose(); this.reflRT = null; this.reflU.tRefl.value = null;
-    for (const rt of this.bloomRTs) rt.dispose();
-    this.bloomRTs = [];
-  }
+  private freeScene() { if (this.sceneRT) { this.sceneRT.dispose(); this.sceneRT = null; } }
+  private freeBloom() { for (const rt of this.bloomRTs) rt.dispose(); this.bloomRTs = []; }
+  private freeRefl() { if (this.reflRT) { this.reflRT.dispose(); this.reflRT = null; } this.reflU.tRefl.value = null; this.reflU.uReflOn.value = 0; }
   dispose() {
-    this.disposeTargets();
+    this.freeScene(); this.freeBloom(); this.freeRefl();
     this.envRT?.dispose(); this.envRT = null;
+    this.cubeRT?.dispose(); this.cubeRT = null;
     this.pmrem?.dispose(); this.pmrem = null;
     for (const m of [this.prefilter, this.down, this.up, this.composite]) m.dispose();
     this.quad.geometry.dispose();
@@ -343,9 +590,21 @@ export class Graphics {
     return rt;
   }
 
-  /** Compile the post shaders up front (a first-use compile would stall a frame). */
+  /** Run `fn` with a small linear half-float target bound, so renderer.compile builds the programs the HDR scene,
+   * reflection and bloom passes will use (three keys programs on the output colour space: the screen is sRGB,
+   * these targets are linear). Does nothing without half-float targets. */
+  withLinearTarget(fn: () => void) {
+    if (!this.floatTargets) return;
+    const r = this.renderer, prev = r.getRenderTarget(), rt = this.target(1, 1, 0, true);
+    try { r.setRenderTarget(rt); fn(); }
+    finally { r.setRenderTarget(prev); rt.dispose(); }
+  }
+  /** Compile the post shaders up front (a first-use compile would stall a frame): the bloom passes draw into
+   * linear targets, the composite to the screen. */
   warm() {
-    for (const m of [this.prefilter, this.down, this.up, this.composite]) { this.quad.material = m; try { this.renderer.compile(this.quadScene, this.quadCam); } catch { /* compiled on first use */ } }
+    const compile = (m: THREE.ShaderMaterial) => { this.quad.material = m; try { this.renderer.compile(this.quadScene, this.quadCam); } catch { /* compiled on first use */ } };
+    this.withLinearTarget(() => { for (const m of [this.prefilter, this.down, this.up]) compile(m); });
+    compile(this.composite);
     this.quad.material = this.composite;
   }
 
@@ -361,8 +620,10 @@ export class Graphics {
 
   /** Render the sea's planar reflection: a camera mirrored in the water plane (its near plane clipped to the
    * water, so nothing below the surface shows) draws the islands and the ship into a small target; the water
-   * shader blends it in by Fresnel over the sky it already reflects. `hide` lists what never reflects. */
-  renderReflection(scene: THREE.Scene, camera: THREE.PerspectiveCamera, waterY: number, scale: number, hide: (o: THREE.Object3D) => boolean) {
+   * shader blends it in by Fresnel over the sky it already reflects, faded by `k`. `hide` lists what never
+   * reflects (checked on every visible object, not only the top level); `far` limits how far the mirror sees. */
+  renderReflection(scene: THREE.Scene, camera: THREE.PerspectiveCamera, waterY: number, scale: number, k: number,
+    hide: (o: THREE.Object3D) => boolean, far = Infinity) {
     const U = this.reflU, r = this.renderer;
     camera.updateMatrixWorld();
     const cp = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);
@@ -374,9 +635,13 @@ export class Graphics {
     m.position.set(cp.x, 2 * waterY - cp.y, cp.z);
     m.up.set(0, 1, 0).applyMatrix4(rot); m.up.y = -m.up.y;
     m.lookAt(fwd.x, 2 * waterY - fwd.y, fwd.z);
-    m.far = camera.far; m.near = camera.near;
+    m.near = camera.near; m.far = Math.min(camera.far, far);
     m.updateMatrixWorld();
     m.projectionMatrix.copy(camera.projectionMatrix);
+    if (m.far < camera.far) {   // a nearer far plane: fewer far chunks drawn into the small target
+      const P = m.projectionMatrix.elements, n = m.near, f = m.far;
+      P[10] = -(f + n) / (f - n); P[14] = -2 * f * n / (f - n);
+    }
     U.uReflMat.value.set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1).multiply(m.projectionMatrix).multiply(m.matrixWorldInverse);
     // oblique near plane (Lengyel): the clip plane becomes the water surface
     const plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), -waterY).applyMatrix4(m.matrixWorldInverse);
@@ -385,21 +650,34 @@ export class Graphics {
     c.multiplyScalar(2 / c.dot(q));
     P[2] = c.x; P[6] = c.y; P[10] = c.z + 1; P[14] = c.w;
     m.projectionMatrixInverse.copy(m.projectionMatrix).invert();
-    const hidden: THREE.Object3D[] = [];
-    for (const o of scene.children) if (o.visible && hide(o)) { o.visible = false; hidden.push(o); }
+    const hidden = this.hidden;
+    hidden.length = 0;
+    const walk = (o: THREE.Object3D) => {
+      for (const ch of o.children) {
+        if (!ch.visible) continue;
+        if (hide(ch)) { ch.visible = false; hidden.push(ch); continue; }
+        if (ch.children.length) walk(ch);
+      }
+    };
     const cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha();
-    r.setClearColor(0x000000, 0);
-    r.setRenderTarget(this.reflRT);
-    r.render(scene, m);
-    r.setClearColor(cc, ca);
-    for (const o of hidden) o.visible = true;
+    try {
+      walk(scene);
+      r.setClearColor(0x000000, 0);
+      r.setRenderTarget(this.reflRT);
+      r.render(scene, m);
+    } finally {
+      r.setClearColor(cc, ca);
+      for (const o of hidden) o.visible = true;
+      hidden.length = 0;
+    }
     U.tRefl.value = this.reflRT.texture;
-    U.uReflOn.value = 1;
+    U.uReflOn.value = k;
   }
 
   /** Draw the frame through the HDR target: scene (one camera, or two eyes side by side), bloom, then the tone
-   * curve and grade straight to the screen. `aces` is false for the stylised worlds (they skip the ACES curve). */
-  renderPost(scene: THREE.Scene, cams: THREE.Camera[], bloomOn: boolean, aces: boolean, cssSize: THREE.Vector2) {
+   * curve and grade straight to the screen. `aces` is false for the stylised worlds (they skip the ACES curve).
+   * `fx` carries the fades: the grade and vignette go to neutral and the bloom to nothing as the post pass fades. */
+  renderPost(scene: THREE.Scene, cams: THREE.Camera[], fx: FrameFX, aces: boolean, cssSize: THREE.Vector2) {
     const r = this.renderer, W = this.size.x, H = this.size.y, stereo = cams.length === 2;
     // 4x multisampling at native scale; above 1.25x the extra pixels already smooth edges, so 2x is enough there
     if (!this.sceneRT) this.sceneRT = this.target(W, H, r.getPixelRatio() > 1.25 ? Math.min(2, this.samples) : this.samples, true);
@@ -417,11 +695,10 @@ export class Graphics {
       r.render(scene, cams[0]);
     }
     const C = this.composite.uniforms;
-    const levels = bloomOn ? TIER_SPEC[this.tier === "high" && stereo ? "medium" : this.tier].bloomLevels : 0;
+    const levels = fx.bloom ? TIER_SPEC[this.deviceTier === "high" && stereo ? "medium" : this.deviceTier].bloomLevels : 0;
     if (levels > 0) {
       if (this.bloomRTs.length !== levels) {
-        for (const b of this.bloomRTs) b.dispose();
-        this.bloomRTs = [];
+        this.freeBloom();
         let w = W, h = H;
         for (let i = 0; i < levels; i++) { w = Math.max(1, w >> 1); h = Math.max(1, h >> 1); this.bloomRTs.push(this.target(w, h)); }
       }
@@ -441,10 +718,13 @@ export class Graphics {
       }
       C.tBloom.value = B[0].texture;
     }
-    const G = this.grade;
-    C.tScene.value = rt.texture; C.uBloomOn.value = levels > 0 ? 1 : 0; C.uBloomK.value = this.bloom.strength; C.uAces.value = aces ? 1 : 0;
-    C.uLift.value.copy(G.lift); C.uGamma.value.copy(G.gamma); C.uGain.value.copy(G.gain);
-    C.uContrast.value = G.contrast; C.uSat.value = G.saturation; C.uSplit.value = G.split; C.uVig.value = G.vignette;
+    const G = this.grade, kp = fx.kPost;
+    const mixN = (x: number, neutral: number) => neutral + (x - neutral) * kp;
+    C.tScene.value = rt.texture; C.uBloomOn.value = levels > 0 ? 1 : 0; C.uBloomK.value = this.bloom.strength * fx.kBloom; C.uAces.value = aces ? 1 : 0;
+    C.uLift.value.copy(G.lift).multiplyScalar(kp);
+    C.uGamma.value.set(mixN(G.gamma.x, 1), mixN(G.gamma.y, 1), mixN(G.gamma.z, 1));
+    C.uGain.value.set(mixN(G.gain.x, 1), mixN(G.gain.y, 1), mixN(G.gain.z, 1));
+    C.uContrast.value = mixN(G.contrast, 1); C.uSat.value = mixN(G.saturation, 1); C.uSplit.value = G.split * kp; C.uVig.value = G.vignette * kp;
     C.uShadowTint.value.copy(G.shadowTint); C.uHighTint.value.copy(G.highTint);
     C.uStereo.value = stereo ? 1 : 0; C.uAspect.value = W / Math.max(1, H); C.uTime.value = this.clock;
     r.setRenderTarget(null);
@@ -453,18 +733,26 @@ export class Graphics {
     this.pass(this.composite, null);
   }
 
-  /** Prefiltered sky environment (PMREM) for the PBR materials: rendered from `sky` (a copy of the sky dome)
-   * when the sky's colours have moved since the last one, at most every `every` seconds. Returns the texture. */
+  /** Prefiltered sky environment (PMREM) for the PBR materials: the sky dome (`sky`, a copy of it) is drawn into a
+   * small reused cube target and prefiltered into a reused PMREM target, when the sky's colours have moved since
+   * the last one, at most every `every` seconds. Kept up to date while the post pass is shed too (the PBR
+   * materials still use it). Returns the texture, or null where it can't be made. */
   updateEnv(sky: THREE.Mesh, key: string, every: number, before?: () => void, after?: () => void): THREE.Texture | null {
-    if (!this.envOn || this.level >= this.ladder.length - 1 && this.envRT) return this.envRT?.texture ?? null;
+    if (!this.envOn) return this.envRT?.texture ?? null;
     if (key === this.envKey || this.clock - this.envAt < every) return this.envRT?.texture ?? null;
-    if (!this.pmrem) this.pmrem = new THREE.PMREMGenerator(this.renderer);
-    if (!this.envScene) { this.envScene = new THREE.Scene(); this.envScene.add(sky); }
     before?.();
     try {
-      const rt = this.pmrem.fromScene(this.envScene, 0.02, 0.1, 1000);
-      this.envRT?.dispose();
-      this.envRT = rt;
+      if (!this.pmrem) this.pmrem = new THREE.PMREMGenerator(this.renderer);
+      if (!this.envScene) { this.envScene = new THREE.Scene(); this.envScene.add(sky); }
+      if (!this.cubeRT || !this.cubeCam) {
+        this.cubeRT = new THREE.WebGLCubeRenderTarget(TIER_SPEC[this.deviceTier].envSize || 64, {
+          type: THREE.HalfFloatType, generateMipmaps: false, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false });
+        this.cubeCam = new THREE.CubeCamera(0.02, 1000, this.cubeRT);
+      }
+      this.cubeCam.update(this.renderer, this.envScene);
+      this.envRT = this.pmrem.fromCubemap(this.cubeRT.texture, this.envRT);
+    } catch {
+      this.envFailed = true;   // no environment: the PBR materials fall back to their ambient light
     } finally { after?.(); }
     this.envKey = key; this.envAt = this.clock;
     return this.envRT?.texture ?? null;
@@ -559,7 +847,7 @@ export function clothMaps(): PBRMaps | null {
   const g = c.getContext("2d");
   if (!g) return null;
   const rnd = rng(11), img = g.createImageData(N, N), hgt = new Float32Array(N * N), rough = new Float32Array(N * N);
-  const panels = 5, threads = 96;
+  const panels = 5, threads = 32;   // 8 px a thread: finer weaves alias into moire at a distance
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
     const i = y * N + x, u = x / N, v = y / N;
     const mott = 0.5 + 0.5 * Math.sin(u * 13.1 + Math.sin(v * 7.3) * 1.7) * Math.cos(v * 9.7 + u * 3.1);
