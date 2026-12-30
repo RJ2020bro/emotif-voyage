@@ -688,6 +688,7 @@ class App {
             h("span", { class: "va", id: "vaText" }, "Pleasant +0.00 · Energy +0.00"),
             h("span", { class: "va", id: "extraText", hidden: true }, ""),
             h("span", { class: "va", id: "statesText", hidden: true }, ""),
+            h("canvas", { class: "compass", id: "emoCompass", width: "220", height: "220", hidden: true, role: "img", "aria-label": "Emotion compass" }),
             h("span", { class: "sub", id: "subText" }, "")),
           h("section", { class: "logbook", id: "logbook", hidden: true, "aria-label": "Voyage logbook" },
             h("div", { class: "lb-head" }, h("b", {}, "Logbook"), h("span", { id: "lbSummary" }, ""),
@@ -1724,6 +1725,7 @@ class App {
         if (ev.calibrated && (this.director.mode === "mirror" || this.director.mode === "guide"))
           this.yoke.record({ v: o.v, a: o.a, cmd: this.mind.command, lvl: this.mind.level, st: shown, live: !!top, calm: o.states?.calm ?? null });
       }
+      this.drawCompass(o.states ?? null);
       if (top) {   // with a personal-state model the headline is the decoded state, and the chapter it has opened
         $("word").textContent = STATE_LABEL[top[0] as keyof typeof STATE_LABEL] ?? top[0];
         $("word").style.color = { calm: "#5fc2b0", stress: "#ef8a5c", anxiety: "#c3c9cf", anger: "#ff6a4a", low_mood: "#8fa6c4", drowsy: "#a9b4ff" }[top[0]] ?? "";
@@ -1776,6 +1778,39 @@ class App {
     $("cmpNote").textContent = cmpOn
       ? `Both decoders read the same signal; the brain-only one first removes what eye and jaw activity explain, and holds its value when that activity is beyond its training range${o?.faceHold ? " (holding now)" : ""}. The strip shows eye and jaw activity above your baseline.`
       : "Pick the brain-only decoder to compare. Strip = eye and jaw activity.";
+  }
+
+  /** Emotion compass: the six personal states around a hexagon, the decoded mix as a shape, and the realm it opens. */
+  private compassMix: Record<string, number> = {};
+  drawCompass(states: Record<string, number> | null): void {
+    const cv = $("emoCompass") as HTMLCanvasElement | null;
+    if (!cv) return;
+    const keys = STATES as readonly string[];
+    if (!states || !keys.some(k => k in states)) { cv.hidden = true; return; }
+    cv.hidden = false;
+    const g = cv.getContext("2d"); if (!g) return;
+    const W = cv.width, c = W / 2, R = W * 0.34;
+    const COL: Record<string, string> = { calm: "#5fc2b0", stress: "#ef8a5c", anxiety: "#c3c9cf", anger: "#ff6a4a", low_mood: "#8fa6c4", drowsy: "#a9b4ff" };
+    for (const k of keys) this.compassMix[k] = (this.compassMix[k] ?? 0) + ((states[k] ?? 0) - (this.compassMix[k] ?? 0)) * 0.25;
+    const top = keys.reduce((a, b) => ((this.compassMix[b] ?? 0) > (this.compassMix[a] ?? 0) ? b : a));
+    const pt = (i: number, r: number) => { const a = -Math.PI / 2 + (i * Math.PI * 2) / keys.length; return [c + Math.cos(a) * r, c + Math.sin(a) * r]; };
+    g.clearRect(0, 0, W, W);
+    g.lineWidth = 1;
+    for (const f of [0.33, 0.66, 1]) {
+      g.beginPath(); keys.forEach((_, i) => { const [x, y] = pt(i, R * f); i ? g.lineTo(x, y) : g.moveTo(x, y); }); g.closePath();
+      g.strokeStyle = "rgba(255,255,255,0.18)"; g.stroke();
+    }
+    g.beginPath();
+    keys.forEach((k, i) => { const [x, y] = pt(i, R * (0.12 + 0.88 * Math.min(1, this.compassMix[k] ?? 0))); i ? g.lineTo(x, y) : g.moveTo(x, y); });
+    g.closePath(); g.fillStyle = (COL[top] ?? "#ffffff") + "55"; g.fill(); g.strokeStyle = COL[top] ?? "#fff"; g.lineWidth = 2; g.stroke();
+    g.font = "600 13px system-ui, sans-serif"; g.textAlign = "center"; g.textBaseline = "middle";
+    keys.forEach((k, i) => {
+      const [x, y] = pt(i, R + 22), on = k === top;
+      g.fillStyle = on ? (COL[k] ?? "#fff") : "rgba(255,255,255,0.72)";
+      g.fillText(STATE_LABEL[k as keyof typeof STATE_LABEL] ?? k, x, y);
+      if (on) { const [vx, vy] = pt(i, R); g.beginPath(); g.arc(vx, vy, 5, 0, Math.PI * 2); g.fill(); }
+    });
+    cv.setAttribute("aria-label", `Emotion compass: ${STATE_LABEL[top as keyof typeof STATE_LABEL] ?? top} leads, sailing ${this.world.realm.title}`);
   }
 
   renderWhy(ev: WindowEvent) {
@@ -2347,7 +2382,7 @@ class App {
       $<HTMLSelectElement>("simMontage").value = d.prevMontage;
       this.engine.personalStates = d.prevStates;
       if (d.prevSource === "sim") this.useSource("sim");   // restart the simulator with the restored headset layout
-      $("statesText").hidden = true; $("statesText").textContent = "";
+      $("statesText").hidden = true; $("statesText").textContent = ""; $("emoCompass").hidden = true;
       this.world.setBrainState(null);
       this.setSetting("calibSec", d.prevCalib);
       if (d.prevSource !== "sim") this.useSource(d.prevSource);

@@ -730,3 +730,4 @@ input[type=checkbox] { width: 22px; height: 22px; flex: none; }
 /* every size: a course's label never breaks over two lines (the hint gives way instead) */
 .mind-hud .helm { flex: none; }
 .mind-hud .helm span { white-space: nowrap; }
+.readout .compass { width: 150px; height: 150px; margin: 8px 0 2px; filter: drop-shadow(0 1px 6px rgba(0, 0, 0, .5)); }
