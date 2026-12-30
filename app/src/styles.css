@@ -609,6 +609,8 @@ body.phone-stereo .stage::after { display: none !important; }
 .fit-panel p { margin: 0; }
 .fit-panel label { display: flex; align-items: center; gap: 8px; }
 .fit-panel input[type=range] { flex: 1; }
+.vc-row { display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.35; color: rgba(238, 242, 244, .82); }
+.vc-row .btn { flex: none; }
 .fit-check { display: flex; align-items: center; gap: 8px; color: inherit; cursor: pointer; }
 .lens-guide { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
 .lens-guide[hidden] { display: none; }
@@ -751,3 +753,4 @@ input[type=checkbox] { width: 22px; height: 22px; flex: none; }
 /* phones keep the view clear: no compass in phone VR, in the headset viewer, or on small screens */
 body.phone-stereo .readout .compass, body.viewer .readout .compass { display: none; }
 @media (max-width: 700px), (max-height: 500px) { .readout .compass { display: none; } }
+body.phone-stereo .world-toast { top: 52px !important; }

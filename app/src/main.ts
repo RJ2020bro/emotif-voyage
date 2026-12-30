@@ -1,5 +1,6 @@
 import { Engine, emotionWord, fitCheck, type WindowEvent, type Normalization, type FitStatus, type Cleaning } from "./engine";
 import { World, affectCss } from "./world";
+import { ViewerCheck, PHASE_S, type ViewerPhase } from "./viewercheck";
 import type { Landmark } from "./terrain";
 import { STYLES, STYLE_LABELS, interpretPrompt, validateSpec, type Style, type WorldSpec } from "./worldspec";
 import { Director, TARGETS, type DirectorMode, type VA } from "./director";
@@ -430,6 +431,43 @@ class App {
     }
     store.set("lensFit", { ipd: f.ipd, correct: f.correct });
   }
+  /** Viewer check (viewercheck.ts): 30-45 Hz power at the temporal channels, viewer off vs on. */
+  vcheck = new ViewerCheck(() => this.engine.channels, p => this.viewerCue(p));
+  private vcTimer = 0;
+  runViewerCheck() {
+    if (this.vcheck.phase === "off" || this.vcheck.phase === "on") { this.vcheck.cancel(); this.showViewerCheck(); return; }
+    if (this.viewer) { $("vcOut").textContent = "Run the viewer check on the computer that reads the headset."; return; }
+    if (!this.engine.C) { $("vcOut").textContent = "Connect the headset (or the simulated stream) first."; return; }
+    this.vcheck.start(performance.now()); this.showViewerCheck();
+  }
+  showViewerCheck() {
+    const v = this.vcheck, now = performance.now(), out = $("vcOut"), btn = $("vcBtn");
+    clearTimeout(this.vcTimer);
+    if (v.phase === "off" || v.phase === "on") {
+      out.textContent = v.phase === "off" ? `Viewer OFF. Sit still, jaw relaxed: ${v.remaining(now)} s` : `Now put the viewer on and sit still: ${v.remaining(now)} s`;
+      btn.textContent = "Stop check";
+      this.vcTimer = window.setTimeout(() => this.showViewerCheck(), 500);
+      return;
+    }
+    btn.textContent = "Viewer check";
+    if (v.phase === "done") {
+      out.textContent = v.summary();
+      store.set("viewerCheck", { at: new Date().toISOString(), result: v.result });
+    } else out.textContent = "Check stopped.";
+  }
+  private viewerCue(p: ViewerPhase) {
+    try {
+      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx(), f = p === "off" ? [523] : p === "on" ? [659, 784] : [784, 659, 523];
+      f.forEach((hz, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * 0.22;
+        o.frequency.value = hz; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.15, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+        o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.22);
+      });
+      setTimeout(() => void ctx.close(), 1200);
+    } catch { /* no audio: the panel text still shows each step */ }
+  }
   /** Phone VR: off → move the phone to look around → split screen for a phone viewer → off. */
   async cyclePhoneVR() {
     const next = this.world.phoneMode === "off" ? "look" : this.world.phoneMode === "look" ? "stereo" : "off";
@@ -751,6 +789,9 @@ class App {
             h("p", {}, "Set your eye spacing so each yellow line sits under a lens. Then slide the phone in."),
             h("label", {}, "Eye spacing ", h("input", { type: "range", id: "ipdIn", min: "54", max: "74", step: "0.5", oninput: () => this.applyFit() }), " ", h("b", { id: "ipdOut" }, "")),
             h("label", { class: "fit-check" }, h("input", { type: "checkbox", id: "lensIn", onchange: () => this.applyFit() }), h("span", {}, "Lens correction")),
+            h("div", { class: "vc-row" },
+              h("button", { class: "btn small", type: "button", id: "vcBtn", onclick: () => this.runViewerCheck() }, "Viewer check"),
+              h("span", { id: "vcOut", role: "status", "aria-live": "polite" }, `Checks that the viewer doesn't add muscle noise: ${PHASE_S} s without it, then ${PHASE_S} s with it, sitting still. A tone marks each step.`)),
             h("button", { class: "btn small", type: "button", onclick: () => this.toggleFit() }, "Done")),
           h("section", { class: "myth-card", id: "mythCard", hidden: true, "aria-live": "polite", "aria-labelledby": "mythTitle" },
             h("div", { class: "myth-kicker", id: "mythKicker" }, ""),
@@ -1680,7 +1721,8 @@ class App {
   }
 
   onWindow(ev: WindowEvent) {
-    if (this.viewer) return;   // a viewer draws what the decoding computer relays, not a local stream
+    if (this.viewer) return;
+    if (this.vcheck.feed(ev, performance.now())) this.showViewerCheck();   // a viewer draws what the decoding computer relays, not a local stream
     let y: YokeSample | null = null;
     let ctl: { level: number; command: Command | null; held: boolean } | null = null;
     this.world.setOpenSea(!ev.calibrated);   // open sea during the baseline; the world rises when it ends
