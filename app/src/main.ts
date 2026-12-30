@@ -435,25 +435,28 @@ class App {
   vcheck = new ViewerCheck(() => this.engine.channels, p => this.viewerCue(p));
   private vcTimer = 0;
   runViewerCheck() {
+    const say = (t: string) => document.querySelectorAll(".vc-out").forEach(e => (e.textContent = t));
     if (this.vcheck.phase === "off" || this.vcheck.phase === "on") { this.vcheck.cancel(); this.showViewerCheck(); return; }
-    if (this.viewer) { $("vcOut").textContent = "Run the viewer check on the computer that reads the headset."; return; }
-    if (!this.engine.C) { $("vcOut").textContent = "Connect the headset (or the simulated stream) first."; return; }
+    if (this.viewer) { say("Run the viewer check on the computer that reads the headset (Lab, Research, Run a session)."); return; }
+    if (!this.engine.C) { say("Connect the headset (or the simulated stream) first."); return; }
     this.vcheck.start(performance.now()); this.showViewerCheck();
   }
   showViewerCheck() {
-    const v = this.vcheck, now = performance.now(), out = $("vcOut"), btn = $("vcBtn");
+    const v = this.vcheck, now = performance.now();
+    const say = (t: string) => document.querySelectorAll(".vc-out").forEach(e => (e.textContent = t));
+    const btn = (t: string) => document.querySelectorAll(".vc-btn").forEach(e => (e.textContent = t));
     clearTimeout(this.vcTimer);
     if (v.phase === "off" || v.phase === "on") {
-      out.textContent = v.phase === "off" ? `Viewer OFF. Sit still, jaw relaxed: ${v.remaining(now)} s` : `Now put the viewer on and sit still: ${v.remaining(now)} s`;
-      btn.textContent = "Stop check";
+      say(v.phase === "off" ? `Viewer OFF. Sit still, jaw relaxed: ${v.remaining(now)} s` : `Now put the viewer on and sit still: ${v.remaining(now)} s`);
+      btn("Stop check");
       this.vcTimer = window.setTimeout(() => this.showViewerCheck(), 500);
       return;
     }
-    btn.textContent = "Viewer check";
+    btn("Viewer check");
     if (v.phase === "done") {
-      out.textContent = v.summary();
+      say(v.summary());
       store.set("viewerCheck", { at: new Date().toISOString(), result: v.result });
-    } else out.textContent = "Check stopped.";
+    } else say("Check stopped.");
   }
   private viewerCue(p: ViewerPhase) {
     try {
@@ -790,8 +793,8 @@ class App {
             h("label", {}, "Eye spacing ", h("input", { type: "range", id: "ipdIn", min: "54", max: "74", step: "0.5", oninput: () => this.applyFit() }), " ", h("b", { id: "ipdOut" }, "")),
             h("label", { class: "fit-check" }, h("input", { type: "checkbox", id: "lensIn", onchange: () => this.applyFit() }), h("span", {}, "Lens correction")),
             h("div", { class: "vc-row" },
-              h("button", { class: "btn small", type: "button", id: "vcBtn", onclick: () => this.runViewerCheck() }, "Viewer check"),
-              h("span", { id: "vcOut", role: "status", "aria-live": "polite" }, `Checks that the viewer doesn't add muscle noise: ${PHASE_S} s without it, then ${PHASE_S} s with it, sitting still. A tone marks each step.`)),
+              h("button", { class: "btn small vc-btn", type: "button", id: "vcBtn", onclick: () => this.runViewerCheck() }, "Viewer check"),
+              h("span", { class: "vc-out", id: "vcOut", role: "status", "aria-live": "polite" }, `Checks that the viewer doesn't add muscle noise: ${PHASE_S} s without it, then ${PHASE_S} s with it, sitting still. A tone marks each step.`)),
             h("button", { class: "btn small", type: "button", onclick: () => this.toggleFit() }, "Done")),
           h("section", { class: "myth-card", id: "mythCard", hidden: true, "aria-live": "polite", "aria-labelledby": "mythTitle" },
             h("div", { class: "myth-kicker", id: "mythKicker" }, ""),
@@ -1001,6 +1004,9 @@ class App {
               h("button", { class: "btn", id: "recBtn", onclick: () => this.toggleRecording() }, "Record without protocol")),
             h("p", { class: "note", id: "studyNote" }, "Uses the participant code and consent box above.")),
           h("section", { class: "panel" }, title("h2", "Daily check-ins", "resting markers vs mood and sleep"), h("div", { id: "checkinReport" })),
+          h("section", { class: "panel" }, h("h2", {}, "Phone viewer check"),
+            h("p", { class: "note vc-out", id: "vcOutS", role: "status", "aria-live": "polite" }, `With the headset on, does the phone viewer add muscle noise? ${PHASE_S} s without the viewer, then ${PHASE_S} s with it, sitting still; a tone marks each step. Compares 30-45 Hz power at T7 and T8.`),
+            h("div", { class: "row" }, h("button", { class: "btn vc-btn", id: "vcBtnS", onclick: () => this.runViewerCheck() }, "Viewer check"))),
           h("section", { class: "panel" }, h("h2", {}, "Tips for the session"),
             h("p", { class: "note" }, "Stay out of view, keep it quiet, never name the condition. Stop any time; data so far is kept.")))));
   }
