@@ -718,13 +718,17 @@ def check_devices(browser, errors, port):
     assert page.evaluate("window.emotif.world.clock") > t0, "the split-screen view keeps rendering"
     page.click("#fitBtn")
     wait(page, "!document.getElementById('fitPanel').hidden && !document.getElementById('lensGuide').hidden", 3, "fit panel with lens lines")
-    # viewer check on synthetic windows: 30-45 Hz power at T7 tripled with the viewer on is flagged, T8 unchanged is not
-    vc = page.evaluate("""(() => { const v = window.emotif.vcheck, names = window.emotif.engine.channels, P = (k) => names.map(n => { const b = new Float64Array(5); b[4] = n === 'T7' ? k : 1; return b; });
-      v.start(0); for (let i = 0; i < 20; i++) v.feed({ reject: false, bandPower: P(1) }, i * 1000); v.feed({ reject: false, bandPower: P(1) }, 20000);
-      for (let i = 0; i < 20; i++) v.feed({ reject: false, bandPower: P(3) }, 20000 + i * 1000); v.feed({ reject: false, bandPower: P(3) }, 41000);
-      return { phase: v.phase, r: v.result, s: v.summary() }; })()""")
-    assert vc["phase"] == "done" and [r["channel"] for r in vc["r"] if not r["ok"]] == ["T7"], vc
-    assert "T7" in vc["s"] and "Loosen" in vc["s"], vc["s"]
+    # viewer check on synthetic windows (any montage): 30-45 Hz power tripled with the viewer on is flagged on every
+    # checked channel; unchanged power passes
+    run_vc = """(k) => { const v = window.emotif.vcheck, n = window.emotif.engine.channels.length, P = (x) => Array.from({ length: n }, () => { const b = new Float64Array(5); b[4] = x; return b; });
+      v.start(0); for (let i = 0; i <= 20; i++) v.feed({ reject: false, bandPower: P(1) }, i * 1000);
+      for (let i = 0; i <= 21; i++) v.feed({ reject: false, bandPower: P(k) }, 20000 + i * 1000);
+      return { phase: v.phase, r: v.result, s: v.summary() }; }"""
+    vc = page.evaluate(run_vc, 3)
+    assert vc["phase"] == "done" and vc["r"] and all(not r["ok"] and abs(r["ratio"] - 3) < 1e-9 for r in vc["r"]), vc
+    assert "Loosen" in vc["s"], vc["s"]
+    vc = page.evaluate(run_vc, 1)
+    assert all(r["ok"] for r in vc["r"]) and vc["s"].startswith("No added muscle noise"), vc
     page.click("#fitBtn")
     page.click("#phoneExit")
     wait(page, "window.emotif.world.phoneMode === 'off' && !document.body.classList.contains('phone-stereo')", 5, "exit phone VR")
