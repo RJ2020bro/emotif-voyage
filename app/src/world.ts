@@ -3580,20 +3580,49 @@ export class World {
     if (tex && this.scene.environment !== tex) this.scene.environment = tex;
   }
 
+  /** Phone viewer fit: eye spacing in mm (the lenses sit at it), lens correction on or off, guide lines while
+   * fitting. Kept on this phone. */
+  lensFit = { ipd: 63, correct: true, guide: false };
+  /** CSS pixels per mm of this screen. iPhones report no physical size, so this goes by pixel density: 3x screens
+   * are about 460 ppi (153 CSS px per inch), the mini about 476, 2x screens 326 (163 per inch). */
+  static cssPxPerMm(): number {
+    const dpr = window.devicePixelRatio || 1, a = Math.min(screen.width, screen.height), b = Math.max(screen.width, screen.height);
+    const perInch = dpr >= 3 ? (a === 375 && b === 812 ? 156 : 153.3) : dpr >= 2 ? 163 : 96;
+    return perInch / 25.4;
+  }
+  /** Each eye's picture as a rectangle centred under its lens: as wide as the smaller of the eye spacing and
+   * (screen width minus eye spacing), never more than half the screen. Screen fractions. */
+  eyeRects(): THREE.Vector4 {
+    const cssW = this.renderer ? this.renderer.domElement.clientWidth || window.innerWidth : window.innerWidth;
+    const ipd = this.lensFit.ipd * World.cssPxPerMm();
+    const w = Math.max(40, Math.min(ipd, cssW - ipd, cssW / 2));
+    const cl = cssW / 2 - ipd / 2, cr = cssW / 2 + ipd / 2;
+    const x0 = Math.max(0, cl - w / 2), x1 = Math.min(cssW - w, cr - w / 2);
+    return new THREE.Vector4(x0 / cssW, w / cssW, x1 / cssW, w / cssW);
+  }
   private updateStereoCams() {
+    const E = this.eyeRects();
+    if (this.gfx) { this.gfx.lens.eyes.copy(E); this.gfx.lens.k = this.lensFit.correct ? 1 : 0; this.gfx.lens.guide = false; }
     this.camera.updateMatrixWorld();
-    this.stereo.eyeSep = 0.064;
-    this.stereo.aspect = 0.5;
+    this.stereo.eyeSep = this.lensFit.ipd / 1000;
+    this.stereo.aspect = E.y;   // the eye picture's share of the screen width
     this.stereo.update(this.camera);
   }
 
-  /** Split screen for a phone viewer: left and right eyes 64 mm apart, each half of the screen. */
+  /** Split screen for a phone viewer without the post pass: each eye's picture under its lens (no distortion
+   * correction on this path), black between and around them. */
   private renderStereo() {
-    const r = this.renderer, size = r.getSize(new THREE.Vector2()), w = Math.floor(size.x / 2), hgt = size.y;
+    const r = this.renderer, size = r.getSize(new THREE.Vector2()), hgt = size.y;
     this.updateStereoCams();
+    const E = this.eyeRects();
+    r.setScissorTest(false); r.setViewport(0, 0, size.x, hgt);
+    const cc = r.getClearColor(new THREE.Color()), ca = r.getClearAlpha();
+    r.setClearColor(0x000000, 1); r.clear(); r.setClearColor(cc, ca);
     r.setScissorTest(true);
-    r.setScissor(0, 0, w, hgt); r.setViewport(0, 0, w, hgt); r.render(this.scene, this.stereo.cameraL);
-    r.setScissor(w, 0, w, hgt); r.setViewport(w, 0, w, hgt); r.render(this.scene, this.stereo.cameraR);
+    for (const [x, w, cam] of [[E.x, E.y, this.stereo.cameraL], [E.z, E.w, this.stereo.cameraR]] as const) {
+      const px = Math.round(x * size.x), pw = Math.round(w * size.x);
+      r.setScissor(px, 0, pw, hgt); r.setViewport(px, 0, pw, hgt); r.render(this.scene, cam);
+    }
     r.setScissorTest(false); r.setViewport(0, 0, size.x, hgt);
   }
 

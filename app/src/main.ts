@@ -411,6 +411,25 @@ class App {
     if (now - this.lastTap < 350) { this.world.recentrePhone(); this.world.showToast("Facing forward", 1.5, "Phone VR", ""); this.lastTap = 0; }
     else this.lastTap = now;
   };
+  /** Headset fit: eye spacing (the lens spacing) and lens correction, kept on this phone. */
+  toggleFit(open = $("fitPanel").hidden) {
+    const f = this.world.lensFit;
+    $("fitPanel").hidden = !open; $("fitBtn").setAttribute("aria-expanded", String(open));
+    if (open) { $<HTMLInputElement>("ipdIn").value = String(f.ipd); $<HTMLInputElement>("lensIn").checked = f.correct; }
+    f.guide = open; this.applyFit();
+  }
+  applyFit() {
+    const f = this.world.lensFit;
+    if (!$("fitPanel").hidden) { f.ipd = +$<HTMLInputElement>("ipdIn").value || 63; f.correct = $<HTMLInputElement>("lensIn").checked; }
+    $("ipdOut").textContent = `${f.ipd} mm`;
+    // yellow lines at the two lens centres, drawn over the picture on every render path
+    const g = $("lensGuide"); g.hidden = !f.guide;
+    if (f.guide) {
+      const half = f.ipd * World.cssPxPerMm() / 2, [a, b] = Array.from(g.children) as HTMLElement[];
+      a.style.left = `calc(50% - ${half}px)`; b.style.left = `calc(50% + ${half}px)`;
+    }
+    store.set("lensFit", { ipd: f.ipd, correct: f.correct });
+  }
   /** Phone VR: off → move the phone to look around → split screen for a phone viewer → off. */
   async cyclePhoneVR() {
     const next = this.world.phoneMode === "off" ? "look" : this.world.phoneMode === "look" ? "stereo" : "off";
@@ -422,7 +441,7 @@ class App {
     document.removeEventListener("touchend", this.onPhoneTap);
     if (mode !== "off") document.addEventListener("touchend", this.onPhoneTap, { passive: true });
     document.body.classList.toggle("phone-stereo", mode === "stereo");
-    $("phoneExit").hidden = mode !== "stereo";
+    $("phoneExit").hidden = $("phoneBar").hidden = mode !== "stereo";
     $("phoneBtn").textContent = mode === "off" ? "Phone VR" : mode === "look" ? "Split screen" : "Phone VR";
     $("phoneBtn").setAttribute("aria-pressed", String(mode !== "off"));
     // the screen must not dim or lock while the phone is on your head
@@ -430,10 +449,12 @@ class App {
       try { this.wakeLock = await (navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<WakeLockSentinel> } }).wakeLock?.request("screen") ?? null; }
       catch { this.wakeLock = null; }
     } else if (mode === "off" && this.wakeLock) { void this.wakeLock.release().catch(() => undefined); this.wakeLock = null; }
+    if (mode !== "stereo") this.toggleFit(false);
+    else { const f = store.get("lensFit", { ipd: 63, correct: true }); Object.assign(this.world.lensFit, { ipd: Math.min(74, Math.max(54, +f.ipd || 63)), correct: f.correct !== false }); }
     if (mode === "stereo") {   // full screen, landscape, the phone goes in the viewer
       try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed: the page still splits */ }
       try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.("landscape"); } catch { /* not supported */ }
-      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward. Double-tap the viewer to face forward again.", 6, "Phone VR", "");
+      this.world.showToast("Tap Fit to headset once to set your eye spacing. Then slide the phone in and look straight ahead: that is forward. Double-tap to face forward again.", 7, "Phone VR", "");
       setTimeout(() => this.world.recentrePhone(), 2500);
     } else if (mode === "look") this.world.showToast("Move the phone to look around", 3, "Phone VR", "");
     else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
@@ -721,7 +742,15 @@ class App {
             h("button", { class: "btn small", id: "vrBtn", hidden: true, title: "Stand on the deck in a VR headset (Meta Quest browser)", onclick: () => void this.toggleVR() }, "Enter VR"),
             h("button", { class: "btn small", id: "phoneBtn", hidden: true, title: "Phone VR: move the phone to look around, or split the screen for a slide-in phone viewer", onclick: () => void this.cyclePhoneVR() }, "Phone VR"),
             h("button", { class: "btn small", id: "labBtn", title: "The full research app: headset setup, study, models, results", onclick: () => this.setVoyage(false) }, "Lab")),
-          h("button", { class: "phone-exit", id: "phoneExit", type: "button", hidden: true, onclick: () => void this.setPhoneVR("off") }, "Exit phone VR"),
+          h("div", { class: "phone-exit", id: "phoneBar", hidden: true },
+            h("button", { type: "button", id: "phoneExit", hidden: true, onclick: () => void this.setPhoneVR("off") }, "Exit phone VR"),
+            h("button", { type: "button", id: "fitBtn", "aria-expanded": "false", onclick: () => this.toggleFit() }, "Fit to headset")),
+          h("div", { class: "lens-guide", id: "lensGuide", hidden: true, "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", { class: "mid" })),
+          h("div", { class: "fit-panel", id: "fitPanel", hidden: true, role: "dialog", "aria-label": "Fit to headset" },
+            h("p", {}, "Set your eye spacing so each yellow line sits under a lens. Then slide the phone in."),
+            h("label", {}, "Eye spacing ", h("input", { type: "range", id: "ipdIn", min: "54", max: "74", step: "0.5", oninput: () => this.applyFit() }), " ", h("b", { id: "ipdOut" }, "")),
+            h("label", { class: "fit-check" }, h("input", { type: "checkbox", id: "lensIn", onchange: () => this.applyFit() }), h("span", {}, "Lens correction")),
+            h("button", { class: "btn small", type: "button", onclick: () => this.toggleFit() }, "Done")),
           h("section", { class: "myth-card", id: "mythCard", hidden: true, "aria-live": "polite", "aria-labelledby": "mythTitle" },
             h("div", { class: "myth-kicker", id: "mythKicker" }, ""),
             h("h3", { class: "myth-title", id: "mythTitle" }, ""),
