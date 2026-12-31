@@ -731,8 +731,8 @@ def check_devices(browser, errors, port):
     assert all(r["ok"] for r in vc["r"]) and vc["s"].startswith("No added muscle noise"), vc
     # before a session: skipped on the simulator; on a real headset, skipped after a recent pass (the check just run)
     assert page.evaluate("window.emotif.viewerCheckFirst()") is True, "no viewer check on the simulator"
-    assert page.evaluate("""(async () => { const a = window.emotif, k = a.sourceKind; a.sourceKind = 'emotiv';
-      a.showViewerCheck(); const r = await a.viewerCheckFirst(); a.sourceKind = k; return r && a.vcheck.phase === 'done'; })()"""), "a recent passing check is reused"
+    assert page.evaluate("""(async () => { const a = window.emotif, s = a.source; a.source = null;
+      a.showViewerCheck(); const r = await a.viewerCheckFirst(); a.source = s; return r && a.vcheck.phase === 'done'; })()"""), "a recent passing check is reused"
     page.click("#fitBtn")
     page.click("#phoneExit")
     wait(page, "window.emotif.world.phoneMode === 'off' && !document.body.classList.contains('phone-stereo')", 5, "exit phone VR")

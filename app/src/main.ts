@@ -462,7 +462,7 @@ class App {
    * The check is not recorded with the session. Resolves false (session not started) if it flags muscle noise. */
   async viewerCheckFirst(): Promise<boolean> {
     // only on a real headset: the simulator and file playback have no head for a viewer to press on
-    if (!store.get("vcFirst", true) || this.sourceKind === "sim" || this.sourceKind === "csv") return true;
+    if (!store.get("vcFirst", true) || this.source === this.sim || this.source === this.csv) return true;
     const last = store.get<{ at: string; result: { ok: boolean }[] | null } | null>("viewerCheck", null);
     if (last?.result?.length && last.result.every(r => r.ok) && Date.now() - Date.parse(last.at) < 30 * 60e3) return true;
     this.showErr("studyErr", "");
