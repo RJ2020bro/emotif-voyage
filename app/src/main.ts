@@ -458,6 +458,28 @@ class App {
       store.set("viewerCheck", { at: new Date().toISOString(), result: v.result });
     } else say("Check stopped.");
   }
+  /** Before a session: the viewer check, when the headset is in use, unless one passed in the last 30 minutes.
+   * The check is not recorded with the session. Resolves false (session not started) if it flags muscle noise. */
+  async viewerCheckFirst(): Promise<boolean> {
+    // only on a real headset: the simulator and file playback have no head for a viewer to press on
+    if (!store.get("vcFirst", true) || this.sourceKind === "sim" || this.sourceKind === "csv") return true;
+    const last = store.get<{ at: string; result: { ok: boolean }[] | null } | null>("viewerCheck", null);
+    if (last?.result?.length && last.result.every(r => r.ok) && Date.now() - Date.parse(last.at) < 30 * 60e3) return true;
+    this.showErr("studyErr", "");
+    $("studyNote").textContent = "Viewer check first: viewer off for 20 s, then on for 20 s. Follow the tones.";
+    this.vcheck.start(performance.now()); this.showViewerCheck();
+    const done = await new Promise<boolean>(res => {
+      const tick = () => (this.vcheck.phase === "done" ? res(true) : this.vcheck.phase === "idle" ? res(false) : setTimeout(tick, 250));
+      tick();
+    });
+    $("studyNote").textContent = "Uses the participant code and consent box above.";
+    if (!done) { this.showErr("studyErr", "Viewer check stopped, so the session didn't start."); return false; }
+    const R = this.vcheck.result ?? [];
+    if (this.vcheck.off.length < 5 || this.vcheck.on.length < 5 || !R.every(r => r.ok)) {
+      this.showErr("studyErr", `${this.vcheck.summary()} The session didn't start; adjust and press Start again.`); return false;
+    }
+    return true;
+  }
   private viewerCue(p: ViewerPhase) {
     try {
       const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
@@ -1006,6 +1028,8 @@ class App {
           h("section", { class: "panel" }, title("h2", "Daily check-ins", "resting markers vs mood and sleep"), h("div", { id: "checkinReport" })),
           h("section", { class: "panel" }, h("h2", {}, "Phone viewer check"),
             h("p", { class: "note vc-out", id: "vcOutS", role: "status", "aria-live": "polite" }, `With the headset on, does the phone viewer add muscle noise? ${PHASE_S} s without the viewer, then ${PHASE_S} s with it, sitting still; a tone marks each step. Compares 30-45 Hz power at T7 and T8.`),
+            h("label", { class: "check" }, h("input", { type: "checkbox", id: "vcFirst", checked: store.get("vcFirst", true), onchange: (e: Event) => store.set("vcFirst", (e.target as HTMLInputElement).checked) }),
+              h("span", {}, "Run this check before every session when the phone headset is in use (real headsets only; skipped if one passed in the last 30 minutes)")),
             h("div", { class: "row" }, h("button", { class: "btn vc-btn", id: "vcBtnS", onclick: () => this.runViewerCheck() }, "Viewer check"))),
           h("section", { class: "panel" }, h("h2", {}, "Tips for the session"),
             h("p", { class: "note" }, "Stay out of view, keep it quiet, never name the condition. Stop any time; data so far is kept.")))));
@@ -1512,6 +1536,7 @@ class App {
     const code = $<HTMLInputElement>("pcode").value.trim() || "P01";
     if (!/^[A-Za-z0-9_-]+$/.test(code)) { this.showErr("studyErr", "Use letters, numbers, - or _ in the participant code."); return; }
     if (!$<HTMLInputElement>("consent").checked) { this.showErr("studyErr", "Confirm consent before starting a session."); return; }
+    if (!(await this.viewerCheckFirst())) return;
     if ($<HTMLInputElement>("recordRun").checked && !this.recording) { if (!(await this.startRecording(p.id))) return; }
     this.protocolActive = true;
     if (this.sourceKind === "sim" && (this.sim.mode === "tour" || this.sim.mode === "story")) { this.sim.mode = "participant"; $<HTMLSelectElement>("simMode").value = "participant"; }
@@ -1728,7 +1753,7 @@ class App {
 
   onWindow(ev: WindowEvent) {
     if (this.viewer) return;
-    if (this.vcheck.feed(ev, performance.now())) this.showViewerCheck();   // a viewer draws what the decoding computer relays, not a local stream
+    if (this.vcheck.feed(ev, performance.now())) this.showViewerCheck();
     let y: YokeSample | null = null;
     let ctl: { level: number; command: Command | null; held: boolean } | null = null;
     this.world.setOpenSea(!ev.calibrated);   // open sea during the baseline; the world rises when it ends
