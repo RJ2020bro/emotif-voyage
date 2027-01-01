@@ -598,6 +598,25 @@ body.phone-stereo .stage::after { display: none !important; }
 .phone-exit { position: absolute; top: 6px; left: 50%; transform: translateX(-50%); z-index: 6; padding: 6px 12px; border-radius: 999px;
   border: 1px solid rgba(255, 255, 255, .25); background: rgba(8, 12, 16, .45); color: rgba(255, 255, 255, .8); font: 12px var(--font-sans); }
 .phone-exit[hidden] { display: none; }
+.phone-exit { display: flex; gap: 6px; padding: 0; border: 0; background: none; }
+.phone-exit > button[hidden] { display: none; }
+.phone-exit > button { padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255, 255, 255, .25); background: rgba(8, 12, 16, .45);
+  color: rgba(255, 255, 255, .85); font: 12px var(--font-sans); }
+.fit-panel { position: absolute; left: 50%; bottom: 10px; transform: translateX(-50%); z-index: 7; width: min(420px, 70vw);
+  padding: 10px 14px; border-radius: 10px; background: rgba(8, 12, 16, .82); color: #eef2f4; font: 13px/1.4 var(--font-sans);
+  display: grid; gap: 8px; }
+.fit-panel[hidden] { display: none; }
+.fit-panel p { margin: 0; }
+.fit-panel label { display: flex; align-items: center; gap: 8px; }
+.fit-panel input[type=range] { flex: 1; }
+.vc-row { display: flex; align-items: center; gap: 10px; font-size: 12px; line-height: 1.35; color: rgba(238, 242, 244, .82); }
+.vc-row .btn { flex: none; }
+.fit-check { display: flex; align-items: center; gap: 8px; color: inherit; cursor: pointer; }
+.lens-guide { position: absolute; inset: 0; z-index: 6; pointer-events: none; }
+.lens-guide[hidden] { display: none; }
+.lens-guide i { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: #ffd84a; }
+.lens-guide i.mid { left: 50%; background: rgba(255, 255, 255, .35); }
+body.phone-stereo .base-card { display: none !important; }
 
 /* the sea's name opens its story */
 button.voy-sea { pointer-events: auto; background: none; border: 0; padding: 0; text-align: left; cursor: pointer; text-shadow: inherit; }
@@ -734,3 +753,4 @@ input[type=checkbox] { width: 22px; height: 22px; flex: none; }
 /* phones keep the view clear: no compass in phone VR, in the headset viewer, or on small screens */
 body.phone-stereo .readout .compass, body.viewer .readout .compass { display: none; }
 @media (max-width: 700px), (max-height: 500px) { .readout .compass { display: none; } }
+body.phone-stereo .world-toast { top: 52px !important; }

@@ -1,5 +1,6 @@
 import { Engine, emotionWord, fitCheck, type WindowEvent, type Normalization, type FitStatus, type Cleaning } from "./engine";
 import { World, affectCss } from "./world";
+import { ViewerCheck, PHASE_S, type ViewerPhase } from "./viewercheck";
 import type { Landmark } from "./terrain";
 import { STYLES, STYLE_LABELS, interpretPrompt, validateSpec, type Style, type WorldSpec } from "./worldspec";
 import { Director, TARGETS, type DirectorMode, type VA } from "./director";
@@ -411,6 +412,87 @@ class App {
     if (now - this.lastTap < 350) { this.world.recentrePhone(); this.world.showToast("Facing forward", 1.5, "Phone VR", ""); this.lastTap = 0; }
     else this.lastTap = now;
   };
+  /** Headset fit: eye spacing (the lens spacing) and lens correction, kept on this phone. */
+  toggleFit(open = $("fitPanel").hidden) {
+    const f = this.world.lensFit;
+    $("fitPanel").hidden = !open; $("fitBtn").setAttribute("aria-expanded", String(open));
+    if (open) { $<HTMLInputElement>("ipdIn").value = String(f.ipd); $<HTMLInputElement>("lensIn").checked = f.correct; }
+    f.guide = open; this.applyFit();
+  }
+  applyFit() {
+    const f = this.world.lensFit;
+    if (!$("fitPanel").hidden) { f.ipd = +$<HTMLInputElement>("ipdIn").value || 63; f.correct = $<HTMLInputElement>("lensIn").checked; }
+    $("ipdOut").textContent = `${f.ipd} mm`;
+    // yellow lines at the two lens centres, drawn over the picture on every render path
+    const g = $("lensGuide"); g.hidden = !f.guide;
+    if (f.guide) {
+      const half = f.ipd * World.cssPxPerMm() / 2, [a, b] = Array.from(g.children) as HTMLElement[];
+      a.style.left = `calc(50% - ${half}px)`; b.style.left = `calc(50% + ${half}px)`;
+    }
+    store.set("lensFit", { ipd: f.ipd, correct: f.correct });
+  }
+  /** Viewer check (viewercheck.ts): 30-45 Hz power at the temporal channels, viewer off vs on. */
+  vcheck = new ViewerCheck(() => this.engine.channels, p => this.viewerCue(p));
+  private vcTimer = 0;
+  runViewerCheck() {
+    const say = (t: string) => document.querySelectorAll(".vc-out").forEach(e => (e.textContent = t));
+    if (this.vcheck.phase === "off" || this.vcheck.phase === "on") { this.vcheck.cancel(); this.showViewerCheck(); return; }
+    if (this.viewer) { say("Run the viewer check on the computer that reads the headset (Lab, Research, Run a session)."); return; }
+    if (!this.engine.C) { say("Connect the headset (or the simulated stream) first."); return; }
+    this.vcheck.start(performance.now()); this.showViewerCheck();
+  }
+  showViewerCheck() {
+    const v = this.vcheck, now = performance.now();
+    const say = (t: string) => document.querySelectorAll(".vc-out").forEach(e => (e.textContent = t));
+    const btn = (t: string) => document.querySelectorAll(".vc-btn").forEach(e => (e.textContent = t));
+    clearTimeout(this.vcTimer);
+    if (v.phase === "off" || v.phase === "on") {
+      say(v.phase === "off" ? `Viewer OFF. Sit still, jaw relaxed: ${v.remaining(now)} s` : `Now put the viewer on and sit still: ${v.remaining(now)} s`);
+      btn("Stop check");
+      this.vcTimer = window.setTimeout(() => this.showViewerCheck(), 500);
+      return;
+    }
+    btn("Viewer check");
+    if (v.phase === "done") {
+      say(v.summary());
+      store.set("viewerCheck", { at: new Date().toISOString(), result: v.result });
+    } else say("Check stopped.");
+  }
+  /** Before a session: the viewer check, when the headset is in use, unless one passed in the last 30 minutes.
+   * The check is not recorded with the session. Resolves false (session not started) if it flags muscle noise. */
+  async viewerCheckFirst(): Promise<boolean> {
+    // only on a real headset: the simulator and file playback have no head for a viewer to press on
+    if (!store.get("vcFirst", true) || this.source === this.sim || this.source === this.csv) return true;
+    const last = store.get<{ at: string; result: { ok: boolean }[] | null } | null>("viewerCheck", null);
+    if (last?.result?.length && last.result.every(r => r.ok) && Date.now() - Date.parse(last.at) < 30 * 60e3) return true;
+    this.showErr("studyErr", "");
+    $("studyNote").textContent = "Viewer check first: viewer off for 20 s, then on for 20 s. Follow the tones.";
+    this.vcheck.start(performance.now()); this.showViewerCheck();
+    const done = await new Promise<boolean>(res => {
+      const tick = () => (this.vcheck.phase === "done" ? res(true) : this.vcheck.phase === "idle" ? res(false) : setTimeout(tick, 250));
+      tick();
+    });
+    $("studyNote").textContent = "Uses the participant code and consent box above.";
+    if (!done) { this.showErr("studyErr", "Viewer check stopped, so the session didn't start."); return false; }
+    const R = this.vcheck.result ?? [];
+    if (this.vcheck.off.length < 5 || this.vcheck.on.length < 5 || !R.every(r => r.ok)) {
+      this.showErr("studyErr", `${this.vcheck.summary()} The session didn't start; adjust and press Start again.`); return false;
+    }
+    return true;
+  }
+  private viewerCue(p: ViewerPhase) {
+    try {
+      const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx(), f = p === "off" ? [523] : p === "on" ? [659, 784] : [784, 659, 523];
+      f.forEach((hz, i) => {
+        const o = ctx.createOscillator(), g = ctx.createGain(), t = ctx.currentTime + i * 0.22;
+        o.frequency.value = hz; g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.15, t + 0.02); g.gain.exponentialRampToValueAtTime(0.0001, t + 0.2);
+        o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.22);
+      });
+      setTimeout(() => void ctx.close(), 1200);
+    } catch { /* no audio: the panel text still shows each step */ }
+  }
   /** Phone VR: off → move the phone to look around → split screen for a phone viewer → off. */
   async cyclePhoneVR() {
     const next = this.world.phoneMode === "off" ? "look" : this.world.phoneMode === "look" ? "stereo" : "off";
@@ -422,7 +504,7 @@ class App {
     document.removeEventListener("touchend", this.onPhoneTap);
     if (mode !== "off") document.addEventListener("touchend", this.onPhoneTap, { passive: true });
     document.body.classList.toggle("phone-stereo", mode === "stereo");
-    $("phoneExit").hidden = mode !== "stereo";
+    $("phoneExit").hidden = $("phoneBar").hidden = mode !== "stereo";
     $("phoneBtn").textContent = mode === "off" ? "Phone VR" : mode === "look" ? "Split screen" : "Phone VR";
     $("phoneBtn").setAttribute("aria-pressed", String(mode !== "off"));
     // the screen must not dim or lock while the phone is on your head
@@ -430,10 +512,12 @@ class App {
       try { this.wakeLock = await (navigator as Navigator & { wakeLock?: { request: (t: "screen") => Promise<WakeLockSentinel> } }).wakeLock?.request("screen") ?? null; }
       catch { this.wakeLock = null; }
     } else if (mode === "off" && this.wakeLock) { void this.wakeLock.release().catch(() => undefined); this.wakeLock = null; }
+    if (mode !== "stereo") this.toggleFit(false);
+    else { const f = store.get("lensFit", { ipd: 63, correct: true }); Object.assign(this.world.lensFit, { ipd: Math.min(74, Math.max(54, +f.ipd || 63)), correct: f.correct !== false }); }
     if (mode === "stereo") {   // full screen, landscape, the phone goes in the viewer
       try { await document.documentElement.requestFullscreen?.(); } catch { /* not allowed: the page still splits */ }
       try { await (screen.orientation as unknown as { lock?: (o: string) => Promise<void> }).lock?.("landscape"); } catch { /* not supported */ }
-      this.world.showToast("Slide the phone into the viewer. Look straight ahead: that is forward. Double-tap the viewer to face forward again.", 6, "Phone VR", "");
+      this.world.showToast("Tap Fit to headset once to set your eye spacing. Then slide the phone in and look straight ahead: that is forward. Double-tap to face forward again.", 7, "Phone VR", "");
       setTimeout(() => this.world.recentrePhone(), 2500);
     } else if (mode === "look") this.world.showToast("Move the phone to look around", 3, "Phone VR", "");
     else if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
@@ -722,7 +806,18 @@ class App {
             h("button", { class: "btn small", id: "vrBtn", hidden: true, title: "Stand on the deck in a VR headset (Meta Quest browser)", onclick: () => void this.toggleVR() }, "Enter VR"),
             h("button", { class: "btn small", id: "phoneBtn", hidden: true, title: "Phone VR: move the phone to look around, or split the screen for a slide-in phone viewer", onclick: () => void this.cyclePhoneVR() }, "Phone VR"),
             h("button", { class: "btn small", id: "labBtn", title: "The full research app: headset setup, study, models, results", onclick: () => this.setVoyage(false) }, "Lab")),
-          h("button", { class: "phone-exit", id: "phoneExit", type: "button", hidden: true, onclick: () => void this.setPhoneVR("off") }, "Exit phone VR"),
+          h("div", { class: "phone-exit", id: "phoneBar", hidden: true },
+            h("button", { type: "button", id: "phoneExit", hidden: true, onclick: () => void this.setPhoneVR("off") }, "Exit phone VR"),
+            h("button", { type: "button", id: "fitBtn", "aria-expanded": "false", onclick: () => this.toggleFit() }, "Fit to headset")),
+          h("div", { class: "lens-guide", id: "lensGuide", hidden: true, "aria-hidden": "true" }, h("i", {}), h("i", {}), h("i", { class: "mid" })),
+          h("div", { class: "fit-panel", id: "fitPanel", hidden: true, role: "dialog", "aria-label": "Fit to headset" },
+            h("p", {}, "Set your eye spacing so each yellow line sits under a lens. Then slide the phone in."),
+            h("label", {}, "Eye spacing ", h("input", { type: "range", id: "ipdIn", min: "54", max: "74", step: "0.5", oninput: () => this.applyFit() }), " ", h("b", { id: "ipdOut" }, "")),
+            h("label", { class: "fit-check" }, h("input", { type: "checkbox", id: "lensIn", onchange: () => this.applyFit() }), h("span", {}, "Lens correction")),
+            h("div", { class: "vc-row" },
+              h("button", { class: "btn small vc-btn", type: "button", id: "vcBtn", onclick: () => this.runViewerCheck() }, "Viewer check"),
+              h("span", { class: "vc-out", id: "vcOut", role: "status", "aria-live": "polite" }, `Checks that the viewer doesn't add muscle noise: ${PHASE_S} s without it, then ${PHASE_S} s with it, sitting still. A tone marks each step.`)),
+            h("button", { class: "btn small", type: "button", onclick: () => this.toggleFit() }, "Done")),
           h("section", { class: "myth-card", id: "mythCard", hidden: true, "aria-live": "polite", "aria-labelledby": "mythTitle" },
             h("div", { class: "myth-kicker", id: "mythKicker" }, ""),
             h("h3", { class: "myth-title", id: "mythTitle" }, ""),
@@ -931,6 +1026,11 @@ class App {
               h("button", { class: "btn", id: "recBtn", onclick: () => this.toggleRecording() }, "Record without protocol")),
             h("p", { class: "note", id: "studyNote" }, "Uses the participant code and consent box above.")),
           h("section", { class: "panel" }, title("h2", "Daily check-ins", "resting markers vs mood and sleep"), h("div", { id: "checkinReport" })),
+          h("section", { class: "panel" }, h("h2", {}, "Phone viewer check"),
+            h("p", { class: "note vc-out", id: "vcOutS", role: "status", "aria-live": "polite" }, `With the headset on, does the phone viewer add muscle noise? ${PHASE_S} s without the viewer, then ${PHASE_S} s with it, sitting still; a tone marks each step. Compares 30-45 Hz power at T7 and T8.`),
+            h("label", { class: "check" }, h("input", { type: "checkbox", id: "vcFirst", checked: store.get("vcFirst", true), onchange: (e: Event) => store.set("vcFirst", (e.target as HTMLInputElement).checked) }),
+              h("span", {}, "Run this check before every session when the phone headset is in use (real headsets only; skipped if one passed in the last 30 minutes)")),
+            h("div", { class: "row" }, h("button", { class: "btn vc-btn", id: "vcBtnS", onclick: () => this.runViewerCheck() }, "Viewer check"))),
           h("section", { class: "panel" }, h("h2", {}, "Tips for the session"),
             h("p", { class: "note" }, "Stay out of view, keep it quiet, never name the condition. Stop any time; data so far is kept.")))));
   }
@@ -1436,6 +1536,7 @@ class App {
     const code = $<HTMLInputElement>("pcode").value.trim() || "P01";
     if (!/^[A-Za-z0-9_-]+$/.test(code)) { this.showErr("studyErr", "Use letters, numbers, - or _ in the participant code."); return; }
     if (!$<HTMLInputElement>("consent").checked) { this.showErr("studyErr", "Confirm consent before starting a session."); return; }
+    if (!(await this.viewerCheckFirst())) return;
     if ($<HTMLInputElement>("recordRun").checked && !this.recording) { if (!(await this.startRecording(p.id))) return; }
     this.protocolActive = true;
     if (this.sourceKind === "sim" && (this.sim.mode === "tour" || this.sim.mode === "story")) { this.sim.mode = "participant"; $<HTMLSelectElement>("simMode").value = "participant"; }
@@ -1651,7 +1752,8 @@ class App {
   }
 
   onWindow(ev: WindowEvent) {
-    if (this.viewer) return;   // a viewer draws what the decoding computer relays, not a local stream
+    if (this.viewer) return;
+    if (this.vcheck.feed(ev, performance.now())) this.showViewerCheck();
     let y: YokeSample | null = null;
     let ctl: { level: number; command: Command | null; held: boolean } | null = null;
     this.world.setOpenSea(!ev.calibrated);   // open sea during the baseline; the world rises when it ends

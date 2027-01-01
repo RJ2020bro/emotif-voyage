@@ -370,7 +370,8 @@ export const ACES_GLSL = "vec3 acesFit(vec3 x) { return clamp((x * (2.51 * x + 0
 // and a little dither against banding in the sky
 const COMPOSITE_FS = /* glsl */`
 uniform sampler2D tScene, tBloom;
-uniform float uBloomOn, uBloomK, uAces, uContrast, uSat, uSplit, uVig, uStereo, uAspect, uTime;
+uniform float uBloomOn, uBloomK, uAces, uContrast, uSat, uSplit, uVig, uStereo, uAspect, uTime, uLensK, uGuide;
+uniform vec4 uEyes;   // phone viewer: left eye x0, width; right eye x0, width (screen fractions)
 uniform vec3 uLift, uGamma, uGain, uShadowTint, uHighTint;
 varying vec2 vUv;
 ${LUMA}
@@ -378,8 +379,23 @@ ${ACES_GLSL}
 vec3 shoulder(vec3 c) { vec3 x = max(c - 0.9, 0.0); return min(c, vec3(0.9)) + 0.1 * x / (x + 0.1); }
 float hash(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 void main() {
-  vec3 c = texture2D(tScene, vUv).rgb;
-  if (uBloomOn > 0.5) c += texture2D(tBloom, vUv).rgb * uBloomK;
+  // phone viewer: each eye's picture sits under its lens; outside both pictures is black. The picture is barrel
+  // distorted (sampled further out toward its edges) so the lens's pincushion stretch straightens it again.
+  vec2 uv = vUv, local = vUv; float inEye = 1.0;
+  if (uStereo > 0.5) {
+    bool left = vUv.x < uEyes.x + uEyes.y + 0.5 * (uEyes.z - uEyes.x - uEyes.y);
+    vec2 e = left ? uEyes.xy : uEyes.zw;
+    local = vec2((vUv.x - e.x) / e.y, vUv.y);
+    float ea = e.y * uAspect;                       // the eye picture's width / height
+    vec2 p = (local - 0.5) * vec2(ea, 1.0) * 2.0;   // -1..1 vertically
+    float r2 = dot(p, p) * 0.5;
+    p *= 1.0 + uLensK * (0.35 * r2 + 0.2 * r2 * r2);
+    local = p / (vec2(ea, 1.0) * 2.0) + 0.5;
+    inEye = step(0.0, local.x) * step(local.x, 1.0) * step(0.0, local.y) * step(local.y, 1.0);
+    uv = vec2(e.x + clamp(local.x, 0.0, 1.0) * e.y, clamp(local.y, 0.0, 1.0));
+  }
+  vec3 c = texture2D(tScene, uv).rgb;
+  if (uBloomOn > 0.5) c += texture2D(tBloom, uv).rgb * uBloomK;
   c = uAces > 0.5 ? acesFit(c) : shoulder(c);
   vec3 g = pow(max(c, 0.0), vec3(1.0 / 2.2));
   g = pow(max(uGain * (g + uLift * (1.0 - g)), 0.0), 1.0 / uGamma);
@@ -388,9 +404,15 @@ void main() {
   g = mix(vec3(l), g, uSat);
   float w = smoothstep(0.05, 0.95, l);
   g += ((uShadowTint - 0.5) * (1.0 - w) + (uHighTint - 0.5) * w) * uSplit;
-  vec2 vu = uStereo > 0.5 ? vec2(fract(vUv.x * 2.0), vUv.y) : vUv;
+  vec2 vu = uStereo > 0.5 ? local : vUv;
   vec2 dv = (vu - 0.5) * vec2(uStereo > 0.5 ? uAspect * 0.5 : uAspect, 1.0);
   g *= 1.0 - uVig * smoothstep(0.45, 1.25, length(dv) * 1.6);
+  g *= inEye;
+  if (uGuide > 0.5 && uStereo > 0.5) {   // fitting: a line under each lens centre and one at the screen's middle
+    float px = 1.5 / (uAspect * 400.0);
+    float lc = min(abs(vUv.x - (uEyes.x + 0.5 * uEyes.y)), abs(vUv.x - (uEyes.z + 0.5 * uEyes.w)));
+    g = mix(g, vec3(1.0, 0.85, 0.3), step(lc, px)); g = mix(g, vec3(0.6), step(abs(vUv.x - 0.5), px) * 0.6);
+  }
   g += (hash(gl_FragCoord.xy + fract(uTime) * 61.0) - 0.5) / 255.0;
   gl_FragColor = vec4(pow(clamp(g, 0.0, 1.0), vec3(2.2)), 1.0);
   #include <colorspace_fragment>
@@ -503,7 +525,7 @@ export class Graphics {
     this.up.blending = THREE.AdditiveBlending;
     this.composite = mk(COMPOSITE_FS, {
       tScene: { value: null }, tBloom: { value: null }, uBloomOn: { value: 0 }, uBloomK: { value: 1 }, uAces: { value: 1 },
-      uContrast: { value: 1 }, uSat: { value: 1 }, uSplit: { value: 0 }, uVig: { value: 0 }, uStereo: { value: 0 }, uAspect: { value: 1 }, uTime: { value: 0 },
+      uContrast: { value: 1 }, uSat: { value: 1 }, uSplit: { value: 0 }, uVig: { value: 0 }, uStereo: { value: 0 }, uAspect: { value: 1 }, uTime: { value: 0 }, uLensK: { value: 1 }, uGuide: { value: 0 }, uEyes: { value: new THREE.Vector4(0, 0.5, 0.5, 0.5) },
       uLift: { value: new THREE.Vector3() }, uGamma: { value: new THREE.Vector3(1, 1, 1) }, uGain: { value: new THREE.Vector3(1, 1, 1) },
       uShadowTint: { value: new THREE.Color(0.5, 0.5, 0.5) }, uHighTint: { value: new THREE.Color(0.5, 0.5, 0.5) },
     });
@@ -680,15 +702,18 @@ export class Graphics {
   /** Draw the frame through the HDR target: scene (one camera, or two eyes side by side), bloom, then the tone
    * curve and grade straight to the screen. `aces` is false for the stylised worlds (they skip the ACES curve).
    * `fx` carries the fades: the grade and vignette go to neutral and the bloom to nothing as the post pass fades. */
+  /** Phone viewer eye rectangles (screen fractions, x0 and width per eye), lens correction strength and fit guides. */
+  lens = { eyes: new THREE.Vector4(0, 0.5, 0.5, 0.5), k: 1, guide: false };
   renderPost(scene: THREE.Scene, cams: THREE.Camera[], fx: FrameFX, aces: boolean, cssSize: THREE.Vector2) {
     const r = this.renderer, W = this.size.x, H = this.size.y, stereo = cams.length === 2;
     // 4x multisampling at native scale; above 1.25x the extra pixels already smooth edges, so 2x is enough there
     if (!this.sceneRT) this.sceneRT = this.target(W, H, r.getPixelRatio() > 1.25 ? Math.min(2, this.samples) : this.samples, true);
     const rt = this.sceneRT;
     if (stereo) {
-      const hw = Math.floor(W / 2);
+      const E = this.lens.eyes;
       cams.forEach((cam, i) => {
-        rt.viewport.set(i * hw, 0, i ? W - hw : hw, H); rt.scissor.copy(rt.viewport); rt.scissorTest = true;
+        const x0 = Math.round((i ? E.z : E.x) * W), w = Math.max(1, Math.round((i ? E.w : E.y) * W));
+        rt.viewport.set(x0, 0, w, H); rt.scissor.copy(rt.viewport); rt.scissorTest = true;
         r.setRenderTarget(rt);
         r.render(scene, cam);
       });
@@ -730,6 +755,7 @@ export class Graphics {
     C.uContrast.value = mixN(G.contrast, 1); C.uSat.value = mixN(G.saturation, 1); C.uSplit.value = G.split * kp; C.uVig.value = G.vignette * kp;
     C.uShadowTint.value.copy(G.shadowTint); C.uHighTint.value.copy(G.highTint);
     C.uStereo.value = stereo ? 1 : 0; C.uAspect.value = W / Math.max(1, H); C.uTime.value = this.clock;
+    C.uEyes.value.copy(this.lens.eyes); C.uLensK.value = this.lens.k; C.uGuide.value = this.lens.guide ? 1 : 0;
     r.setRenderTarget(null);
     r.setScissorTest(false);
     r.setViewport(0, 0, cssSize.x, cssSize.y);
